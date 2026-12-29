@@ -1,9 +1,10 @@
 pkgname=tide-torrent
-pkgver=0.3.1
+pkgver=0.3.2
 pkgrel=1
 pkgdesc='Wayland BitTorrent client powered by aria2'
+url='https://github.com/Hamed0055/tide-torrent'
 arch=(x86_64)
-license=('GPL-2.0-or-later')
+license=('MIT')
 depends=(glibc gcc-libs wayland libxkbcommon fontconfig coreutils sh aria2 xdg-utils)
 options=(!strip !debug)
 source=("$pkgname-$pkgver.tar.gz")

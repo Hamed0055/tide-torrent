@@ -28,6 +28,13 @@ fn duplicate_key(link: &str) -> Cow<'_, str> {
 }
 
 fn main() -> iced::Result {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("Tide {} beta", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if open::forwarded() {
         return Ok(());
     }
