@@ -11,10 +11,14 @@ pub(crate) fn heading<'a>(
     label: impl Into<std::borrow::Cow<'a, str>>,
     size: u32,
 ) -> iced::widget::Text<'a> {
-    text(label.into()).size(size).font(iced::Font {
-        weight: iced::font::Weight::Bold,
-        ..crate::ui_font()
-    })
+    text(label.into())
+        .shaping(text::Shaping::Advanced)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .size(size)
+        .font(iced::Font {
+            weight: iced::font::Weight::Bold,
+            ..crate::ui_font()
+        })
 }
 pub(crate) fn primary(theme: &iced::Theme, status: button::Status) -> button::Style {
     let mut style = button::primary(theme, status);
@@ -36,7 +40,8 @@ pub(crate) fn primary(theme: &iced::Theme, status: button::Status) -> button::St
             iced::Color::WHITE
         };
     }
-    style.border = style.border.rounded(6);
+    style.shadow = Default::default();
+    style.border = style.border.rounded(2);
     style
 }
 
@@ -52,9 +57,10 @@ pub(crate) fn secondary(theme: &iced::Theme, status: button::Status) -> button::
         style.background = Some(pair.color.into());
         style.text_color = pair.text;
     }
+    style.shadow = Default::default();
     style.border = style
         .border
-        .rounded(6)
+        .rounded(2)
         .width(1)
         .color(p.background.strong.color);
     style
@@ -65,7 +71,7 @@ pub(crate) fn panel(theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(p.background.weakest.color.into()),
         border: iced::Border::default()
-            .rounded(10)
+            .rounded(2)
             .width(1)
             .color(p.background.strong.color),
         ..Default::default()
@@ -110,12 +116,13 @@ impl App {
                     "Remove from queue and keep files",
                     iced::widget::tooltip::Position::Top,
                 )
+                .style(panel)
+                .gap(4)
             };
             let mut controls = row![
                 button(text("Open folder").size(14))
                     .style(button::text)
-                    .on_press(Msg::Folder(i)),
-                space::horizontal()
+                    .on_press(Msg::Folder(i))
             ]
             .spacing(8)
             .align_y(iced::Center);
@@ -172,18 +179,18 @@ impl App {
                 controls = controls.push(remove());
             }
             let mut card = column![
-                row![heading(j.label(), 17).width(Fill), badge]
+                row![heading(j.label(), 16).width(Fill), badge]
                     .spacing(8)
                     .align_y(iced::Center),
                 iced::widget::progress_bar(0.0..=100., j.stats.pct)
-                    .girth(5)
+                    .girth(4)
                     .style(if complete {
                         iced::widget::progress_bar::success
                     } else {
                         iced::widget::progress_bar::primary
                     }),
                 text(format!(
-                    "{}    Seed: {}",
+                    "{}  Seed {}",
                     j.stats.label(j.run.as_ref().is_some_and(|t| !t.paused)),
                     j.seed
                 ))
@@ -191,15 +198,17 @@ impl App {
             ]
             .spacing(8);
             if !j.detail.is_empty() && !j.detail.starts_with("[#") && status != "Done" {
-                card = card.push(text(&j.detail).size(14).style(if failed {
-                    text::danger
-                } else {
-                    text::default
-                }));
+                card = card.push(
+                    text(&j.detail)
+                        .shaping(text::Shaping::Advanced)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .size(14)
+                        .style(if failed { text::danger } else { text::default }),
+                );
             }
             list = list.push(
-                container(card.push(controls))
-                    .padding(14)
+                container(card.push(controls.wrap()))
+                    .padding(12)
                     .width(Fill)
                     .style(panel),
             );
@@ -216,6 +225,7 @@ impl App {
                 ]
                 .align_y(iced::Center),
                 text_editor(&self.input)
+                    .wrapping(text::Wrapping::WordOrGlyph)
                     .id("links")
                     .key_binding(|key| {
                         if key.modifiers.command()
@@ -237,8 +247,7 @@ impl App {
                 .align_y(iced::Center),
                 row![
                     text("Temporary").width(94),
-                    text_input("Optional - move to Save in when complete", &self.temp)
-                        .on_input(Msg::Temp)
+                    text_input("Optional staging folder", &self.temp).on_input(Msg::Temp)
                 ]
                 .align_y(iced::Center),
                 row![
@@ -258,19 +267,24 @@ impl App {
                         "Ctrl+Enter",
                         iced::widget::tooltip::Position::Top
                     )
+                    .style(panel)
+                    .gap(4)
                 ]
                 .align_y(iced::Center)
             ]
-            .spacing(9);
-            body = body.push(container(form).padding(14).style(panel));
+            .spacing(10);
+            body = body.push(container(form).padding(12).style(panel));
         } else {
-            body = body.push(iced::widget::tooltip(
-                button("+ Add torrents")
-                    .style(primary)
-                    .on_press(Msg::Compose(true)),
-                "Ctrl+N",
-                iced::widget::tooltip::Position::Bottom,
-            ));
+            body = body.push(
+                row![
+                    button("+ Add torrents")
+                        .style(primary)
+                        .on_press(Msg::Compose(true)),
+                    text("[Ctrl+N]").size(14),
+                ]
+                .spacing(12)
+                .align_y(iced::Center),
+            );
         }
         if !self.error.is_empty() {
             body = body.push(text(&self.error).size(14).style(text::danger));
@@ -294,8 +308,8 @@ impl App {
             body = body.push(list);
         }
         let toolbar = row![
-            iced::widget::image(self.logo.clone()).width(34).height(34),
-            heading("Tide", 23),
+            iced::widget::image(self.logo.clone()).width(28).height(28),
+            heading("Tide", 21),
             space::horizontal(),
             iced::widget::tooltip(
                 pick_list(
@@ -308,14 +322,18 @@ impl App {
                 ),
                 "Bandwidth: Max for speed, Medium for streaming, Lite for gaming",
                 iced::widget::tooltip::Position::Bottom
-            ),
+            )
+            .style(panel)
+            .gap(4),
             iced::widget::tooltip(
                 button("Background").style(secondary).on_press_maybe(
                     (self.can_hide && self.picker.is_none()).then_some(Msg::Background)
                 ),
                 "Keep transfers running in the system tray",
                 iced::widget::tooltip::Position::Bottom
-            ),
+            )
+            .style(panel)
+            .gap(4),
             iced::widget::tooltip(
                 button(
                     text("⚙")
@@ -327,11 +345,13 @@ impl App {
                 "Settings (Ctrl+,)",
                 iced::widget::tooltip::Position::Bottom
             )
+            .style(panel)
+            .gap(4)
         ]
         .spacing(8)
         .align_y(iced::Center);
         column![
-            container(toolbar).padding([8, 18]),
+            container(toolbar).padding([8, 12]),
             scrollable(body).id("queue").height(Fill)
         ]
         .padding(6)

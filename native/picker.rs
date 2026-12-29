@@ -197,7 +197,10 @@ impl Picker {
     pub fn view<'a>(&'a self, name: String, error: &'a str) -> Element<'a, Msg> {
         let mut body = column![
             crate::view::heading("Choose files", 22),
-            text(name).size(15)
+            text(name)
+                .size(15)
+                .shaping(text::Shaping::Advanced)
+                .wrapping(text::Wrapping::WordOrGlyph)
         ]
         .spacing(14);
         let mut actions = row![
@@ -229,6 +232,7 @@ impl Picker {
                     row![
                         checkbox(e.checked)
                             .label(&e.path)
+                            .text_shaping(text::Shaping::Advanced)
                             .width(Fill)
                             .on_toggle(move |v| Msg::SelectFile(Some(i), v)),
                         text(size(e.bytes)).size(14)
@@ -249,7 +253,7 @@ impl Picker {
                             .on_press_maybe((count > 0).then_some(Msg::SelectFile(None, false))),
                         space::horizontal(),
                         text(format!(
-                            "{count} of {} selected    {}",
+                            "{count}/{} selected  {}",
                             self.entries.len(),
                             size(bytes)
                         ))
@@ -269,7 +273,7 @@ impl Picker {
         if !error.is_empty() {
             body = body.push(text(error).style(text::danger));
         }
-        container(body.push(actions)).padding(20).into()
+        container(body.push(actions)).padding(14).into()
     }
 }
 

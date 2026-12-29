@@ -71,13 +71,13 @@ impl Stats {
         let mut label = String::with_capacity(96);
         write!(label, "{:.1}%", self.pct).unwrap();
         if !self.size.is_empty() || live && !self.seed {
-            write!(label, "    Size {}", present(&self.size)).unwrap();
+            write!(label, "  Size {}", present(&self.size)).unwrap();
         }
         if live {
             if !self.seed {
                 write!(
                     label,
-                    "    Down {}    ETA {}",
+                    "  Down {}  ETA {}",
                     present(&self.down),
                     present(&self.eta)
                 )
@@ -85,7 +85,7 @@ impl Stats {
             }
             write!(
                 label,
-                "    Up {}    Peers {}",
+                "  Up {}  Peers {}",
                 present(&self.up),
                 present(&self.peers)
             )

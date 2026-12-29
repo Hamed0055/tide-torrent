@@ -100,16 +100,16 @@ impl Settings {
     pub fn view(self, error: &str) -> Element<'_, Msg> {
         let form=column![
             crate::view::heading("Settings",24),
-            crate::view::heading("Bandwidth per torrent",18),
+            crate::view::heading("Bandwidth per torrent (KiB/s)",18),
             text("Max is unlimited. Use Medium for streaming or Lite for gaming (12 peers).").size(15),
             row![
-                text("Medium").width(80),text("Down"),pick_list(&RATES[..],Some(self.down),move|down|Msg::Draft(Self{down,..self})),text("KiB/s"),
-                space::horizontal(),text("Up"),pick_list(&RATES[..],Some(self.up),move|up|Msg::Draft(Self{up,..self})),text("KiB/s")
-            ].spacing(8).align_y(iced::Center),
+                text("Medium").width(68),text("Down"),pick_list(&RATES[..],Some(self.down),move|down|Msg::Draft(Self{down,..self})),
+                space::horizontal(),text("Up"),pick_list(&RATES[..],Some(self.up),move|up|Msg::Draft(Self{up,..self}))
+            ].spacing(6).align_y(iced::Center),
             row![
-                text("Lite").width(80),text("Down"),pick_list(&RATES[..],Some(self.lite_down),move|lite_down|Msg::Draft(Self{lite_down,..self})),text("KiB/s"),
-                space::horizontal(),text("Up"),pick_list(&RATES[..],Some(self.lite_up),move|lite_up|Msg::Draft(Self{lite_up,..self})),text("KiB/s")
-            ].spacing(8).align_y(iced::Center),
+                text("Lite").width(68),text("Down"),pick_list(&RATES[..],Some(self.lite_down),move|lite_down|Msg::Draft(Self{lite_down,..self})),
+                space::horizontal(),text("Up"),pick_list(&RATES[..],Some(self.lite_up),move|lite_up|Msg::Draft(Self{lite_up,..self}))
+            ].spacing(6).align_y(iced::Center),
             crate::view::heading("Privacy",18),
             checkbox(self.limited).label("Limit peer discovery").on_toggle(move|limited|Msg::Draft(Self{limited,..self})),
             text("Disables DHT and peer exchange. Local discovery is always off. Magnets without trackers may stall.").size(15),
