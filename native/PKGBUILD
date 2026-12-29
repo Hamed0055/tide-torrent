@@ -8,14 +8,16 @@ license=('MIT')
 depends=(glibc gcc-libs wayland libxkbcommon fontconfig coreutils sh aria2 xdg-utils)
 options=(!strip !debug)
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=("${TIDE_SHA256:?Run package.sh to supply the archive checksum}")
 
 package() {
     cd "$pkgname-$pkgver"
     install -Dm755 tide-torrent run.sh -t "$pkgdir/usr/lib/$pkgname"
+    install -dm755 "$pkgdir/usr/bin"
+    ln -s "../lib/$pkgname/run.sh" "$pkgdir/usr/bin/$pkgname"
     install -Dm644 "$pkgname.desktop" -t "$pkgdir/usr/share/applications"
     install -Dm644 "$pkgname.png" -t "$pkgdir/usr/share/icons/hicolor/512x512/apps"
     install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname"
     install -Dm644 DEVELOPING.md "$pkgdir/usr/share/doc/$pkgname/DEVELOPING.md"
-    install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+    install -Dm644 LICENSE THIRD-PARTY.txt -t "$pkgdir/usr/share/licenses/$pkgname"
 }

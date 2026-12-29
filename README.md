@@ -1,33 +1,90 @@
-# Tide 0.3.1 beta
+# Tide 0.3.2 beta
 
-Tide is a small Rust and Wayland front end to aria2c for downloading and
-seeding BitTorrent files. It uses Iced software rendering.
+Tide is a lightweight Wayland client for downloading and seeding torrents in the background.
+It runs on Rust and shares one aria2c process across active transfers.
 
-## Try the beta
+## Features
 
-Tide runs active transfers in one local aria2c session. Its Rust controller
-uses an authenticated loopback RPC connection. The session starts on demand
-and exits when the queue has no running or paused workers. File selection
-and metadata lookup can use separate short-lived aria2c processes.
+- Open magnets, local torrent files and direct links to torrent files.
+- Select individual files or choose **Download all** while waiting for metadata.
+- Pause, resume and retry transfers. Keep the queue and settings across restarts.
+- Track speed, peers, total size, progress and estimated time remaining.
+- Seed to a target ratio, seed indefinitely or disable seeding.
+- Use separate temporary and destination folders. Check existing files and prevent overwrites.
+- Switch between Max, Medium and Lite bandwidth limits.
+- Run in the system tray and optionally limit peer discovery.
+
+## Install
+
+Choose one method. Download packages from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.1).
+To verify downloaded packages, save `SHA256SUMS` alongside them and run
+`sha256sum --check --ignore-missing SHA256SUMS`.
+
+### Arch Linux (x86_64)
+
+```sh
+sudo pacman -U ./tide-torrent-0.3.2-1-x86_64.pkg.tar.zst
+```
+
+### Linux with Bash (x86_64, glibc)
+
+Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils and GNU coreutils
+using your distribution's package manager. Use a Wayland desktop session.
+
+```sh
+tar -xzf tide-torrent-0.3.2.tar.gz
+cd tide-torrent-0.3.2
+bash install.sh
+```
+
+The installer adds a menu entry and `~/.local/bin/tide-torrent` for your user.
+To run without installing, use `./run.sh` in the extracted folder.
+If your system has an older glibc, build with Cargo instead.
+
+### Rust with Cargo
+
+Install the same runtime dependencies, a C toolchain and current stable Rust.
+Build the tagged source directly from GitHub with Cargo.
+
+```sh
+cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.1 tide-torrent
+```
+
+Alternatively, extract the release's Cargo source package in a clean directory.
+
+```sh
+tar -xzf tide-torrent-0.3.2.crate
+cargo install --locked --path ./tide-torrent-0.3.2
+```
+
+Cargo installs the command only. Run `tide-torrent --version` to check the
+version and `tide-torrent` to open the client. From a source checkout you can
+also run `cargo build --release --locked` followed by `./run.sh`.
+
+## Legal disclaimer
+
+Use Tide only for content you have the right to download and share.
+BitTorrent can upload pieces while you download, even with seeding disabled.
+You are responsible for following applicable copyright laws and license terms.
+Tide does not provide or endorse pirated content. Peers can see your IP address.
+
+## License
+
+Tide 0.3.2 is distributed under the [MIT License](LICENSE).
+Third-party components retain their own licenses. The binary packages include
+third-party notices. Install aria2 separately through your package manager.
+
+## Upgrading
 
 Quit any running Tide instance, including its tray icon, before launching
 the beta. The existing queue, settings, cached metadata, partial files and
-paused states use the same locations as 0.2.0. No import is required.
+paused states use the same locations as 0.2.0 and 0.3.1. No import is required.
 Back up the private configuration directory before testing on real data.
 Do not run two versions on the same downloads. To roll back, quit the beta
 and launch 0.2.0. Finish or stop any pending **Download all** metadata jobs
 first, since 0.2.0 does not recognize that new state.
 
-## Run
-
-Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils and GNU coreutils.
-The portable build includes the compiled app. Extract it and run `./run.sh`.
-For a source checkout with Rust installed, run:
-
-```sh
-cargo build --release --locked
-./run.sh
-```
+## Using Tide
 
 Drop .torrent files into the window, paste magnets or direct .torrent URLs
 one per line, or open them with Tide from your desktop. Choose a download
@@ -127,9 +184,9 @@ cargo test --locked -- --include-ignored
 ./package.sh
 ```
 
-Integration tests use local fixtures and aria2c. Packaging requires
-desktop-file-utils and creates a portable archive under target/packages.
-On Arch Linux with makepkg installed it also creates a pacman package.
+Integration tests use local fixtures and aria2c. Packaging requires Python 3 and desktop-file-utils. It writes the Linux
+archive, Cargo source package and SHA256SUMS to `target/packages/`.
+On x86_64 Arch Linux with makepkg installed it also builds a pacman package.
 
 ## Keyboard and queue
 
