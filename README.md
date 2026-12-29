@@ -16,7 +16,7 @@ Written in Rust, it shares one aria2c process across active transfers.
 
 ## Install
 
-This local retro build is beta 3. Previous public packages are available from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.2).
+Choose one method. Download packages from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.3).
 To verify downloaded packages, save `SHA256SUMS` alongside them and run
 `sha256sum --check --ignore-missing SHA256SUMS`.
 
@@ -57,10 +57,10 @@ Extract each archive in a separate directory.
 
 Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils, GNU coreutils,
 a C toolchain and current stable Rust.
-Build the previous public beta directly from GitHub with Cargo.
+Build the tagged source directly from GitHub with Cargo.
 
 ```sh
-cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.2 tide-torrent
+cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.3 tide-torrent
 ```
 
 Alternatively, extract the release's Cargo source package in a clean directory.
