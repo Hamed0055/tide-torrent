@@ -28,6 +28,5 @@ for package in packages:
         notices[path.read_text().strip()].append(f"{name} {version}")
 
 print("Third-party notices for Tide. The iced license covers its iced_* crates.")
-print("\nFira Sans\n", Path("native/FiraSans-OFL.txt").read_text())
 for body, crates in notices.items():
     print("\n", ", ".join(crates), "\n\n", body, sep="")

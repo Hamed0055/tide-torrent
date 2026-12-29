@@ -13,7 +13,7 @@ pub(crate) fn heading<'a>(
 ) -> iced::widget::Text<'a> {
     text(label.into()).size(size).font(iced::Font {
         weight: iced::font::Weight::Bold,
-        ..Default::default()
+        ..crate::ui_font()
     })
 }
 pub(crate) fn primary(theme: &iced::Theme, status: button::Status) -> button::Style {
@@ -319,7 +319,7 @@ impl App {
             iced::widget::tooltip(
                 button(
                     text("⚙")
-                        .font(iced::Font::with_name("DejaVu Sans"))
+                        .shaping(iced::widget::text::Shaping::Advanced)
                         .size(22)
                 )
                 .style(button::text)

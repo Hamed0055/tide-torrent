@@ -27,18 +27,36 @@ fn duplicate_key(link: &str) -> Cow<'_, str> {
     }
 }
 
+// Resolve the desktop's monospace alias once. Minimal desktops may lack fc-match.
+fn ui_font() -> iced::Font {
+    static FAMILY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let family = FAMILY.get_or_init(|| {
+        let output = std::process::Command::new("fc-match")
+            .args(["-f", "%{family[0]}", "monospace"])
+            .output()
+            .ok()?;
+        let name = String::from_utf8(output.stdout).ok()?;
+        (output.status.success() && !name.trim().is_empty()).then_some(name)
+    });
+    family
+        .as_deref()
+        .map(iced::Font::with_name)
+        .unwrap_or(iced::Font::MONOSPACE)
+}
+
 fn main() -> iced::Result {
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
-        println!("Tide {} beta", env!("CARGO_PKG_VERSION"));
+        println!("Tide {} beta 2", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if open::forwarded() {
         return Ok(());
     }
     iced::daemon(Desktop::boot, Desktop::update, Desktop::view)
+        .default_font(ui_font())
         .title(Desktop::title)
         .subscription(Desktop::subscription)
         .run()

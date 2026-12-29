@@ -13,7 +13,7 @@ path = "native/main.rs"
 
 [dependencies]
 base64 = "0.22"
-iced = { version = "0.14", default-features = false, features = ["tiny-skia","wayland","tokio","fira-sans","image-without-codecs"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia","wayland","tokio","image-without-codecs"] }
 libc = "0.2"
 ksni = "0.4"
 sha1 = "0.10"
