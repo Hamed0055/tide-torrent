@@ -1,6 +1,6 @@
 pkgname=tide-torrent
 pkgver=0.3.2
-pkgrel=1
+pkgrel=2
 pkgdesc='Wayland BitTorrent client powered by aria2'
 url='https://github.com/Hamed0055/tide-torrent'
 arch=(x86_64)

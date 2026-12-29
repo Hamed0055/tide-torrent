@@ -62,3 +62,22 @@ divide the change in total user and system CPU seconds by elapsed time
 to measure utilization of one logical core. Match peer throughput and
 record whether the tray host is present. Reversing build order helps
 identify warm-cache effects.
+
+## Optional Linux bundle
+
+Start with a clean x86_64 release checkout. Run `./package.sh` first.
+Use Debian 12 to build the separate aria2 runtime and provide the older
+link libraries. The build script verifies the upstream source checksum.
+
+```sh
+mkdir -p target/portable
+curl -fL https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.xz -o target/portable/aria2-1.37.0.tar.xz
+docker run --rm -i -v "$PWD/target/portable:/out" debian:bookworm-slim sh -s < native/runtime.sh
+./portable.sh
+PATH="$PWD/target/portable/runtime/bin:$PATH" cargo test --release --locked -- --include-ignored
+```
+
+Rebuild the runtime from current Debian packages for each release. Check
+the minimum glibc versions of Tide and the runtime with `readelf -V`.
+Test both the native and bundled backends. The runtime directory is
+included only in the optional Linux archive.

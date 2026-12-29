@@ -10,16 +10,19 @@ if [[ ! -x ./tide-torrent ]]; then
 	printf 'Extract the Linux binary archive first, or use cargo install --locked --path . from source.\n' >&2
 	exit 1
 fi
-if ! command -v aria2c >/dev/null; then
+if [[ ! -x runtime/bin/aria2c ]] && ! command -v aria2c >/dev/null; then
 	printf 'Install aria2 with your package manager first.\n' >&2
 	exit 1
 fi
 version=$(./tide-torrent --version)
-if [[ ! $version =~ ^Tide\ ([0-9]+\.[0-9]+\.[0-9]+)\ beta$ ]]; then
+if [[ ! $version =~ ^Tide\ ([0-9]+\.[0-9]+\.[0-9]+)\ beta\ ([0-9]+)$ ]]; then
 	printf 'Unrecognized Tide build.\n' >&2
 	exit 1
 fi
-app="$HOME/.local/lib/tide-torrent-${BASH_REMATCH[1]}"
+app="$HOME/.local/lib/tide-torrent-${BASH_REMATCH[1]}-beta.${BASH_REMATCH[2]}"
+if [[ -d runtime ]]; then
+	app="$app-portable"
+fi
 bin="$HOME/.local/bin/tide-torrent"
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 desktop="$data/applications/tide-torrent.desktop"
@@ -44,6 +47,9 @@ else
 	trap 'rm -rf -- "$stage"' EXIT
 	install -m755 tide-torrent run.sh "$stage/"
 	install -m644 LICENSE THIRD-PARTY.txt README.md DEVELOPING.md "$stage/"
+	if [[ -d runtime ]]; then
+		cp -R runtime "$stage/"
+	fi
 	mv -T -- "$stage" "$app"
 	trap - EXIT
 fi

@@ -1,7 +1,7 @@
-# Tide 0.3.2 beta
+# Tide 0.3.2 beta 2
 
 Tide is a lightweight Wayland client for downloading and seeding torrents in the background.
-It runs on Rust and shares one aria2c process across active transfers.
+Written in Rust, it shares one aria2c process across active transfers.
 
 ## Features
 
@@ -16,38 +16,50 @@ It runs on Rust and shares one aria2c process across active transfers.
 
 ## Install
 
-Choose one method. Download packages from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.1).
+Choose one method. Download packages from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.2).
 To verify downloaded packages, save `SHA256SUMS` alongside them and run
 `sha256sum --check --ignore-missing SHA256SUMS`.
 
+All builds need a Wayland session and a readable system font. Tide uses
+your desktop's monospace font, with a generic monospace fallback.
+Run `fc-match monospace` to see the current selection.
+
 ### Arch Linux (x86_64)
 
+Use this native package on Arch and its rolling derivatives. Pacman manages
+aria2 and the desktop libraries. The portable runtime is excluded.
+
 ```sh
-sudo pacman -U ./tide-torrent-0.3.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./tide-torrent-0.3.2-2-x86_64.pkg.tar.zst
 ```
 
-### Linux with Bash (x86_64, glibc)
+### Portable Linux with Bash (x86_64, glibc 2.36 or newer)
 
-Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils and GNU coreutils
-using your distribution's package manager. Use a Wayland desktop session.
+This download includes aria2c, its networking libraries, Wayland client
+libraries and libxkbcommon. Use it on a desktop with Bash, GNU coreutils,
+libgcc, trusted CA certificates and system fonts. Install xdg-utils for
+**Open folder**. The included libraries update with the portable package.
 
 ```sh
-tar -xzf tide-torrent-0.3.2.tar.gz
+tar -xzf tide-torrent-0.3.2-linux-x86_64.tar.gz
 cd tide-torrent-0.3.2
 bash install.sh
 ```
 
 The installer adds a menu entry and `~/.local/bin/tide-torrent` for your user.
 To run without installing, use `./run.sh` in the extracted folder.
-If your system has an older glibc, build with Cargo instead.
+The smaller `tide-torrent-0.3.2.tar.gz` uses the same commands with its
+own filename. It targets glibc 2.43 or newer and uses system dependencies.
+Extract each archive in a separate directory.
 
 ### Rust with Cargo
 
-Install the same runtime dependencies, a C toolchain and current stable Rust.
+Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils, GNU coreutils,
+a C toolchain and current stable Rust.
 Build the tagged source directly from GitHub with Cargo.
 
 ```sh
-cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.1 tide-torrent
+cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.2 tide-torrent
 ```
 
 Alternatively, extract the release's Cargo source package in a clean directory.
@@ -72,7 +84,8 @@ Tide does not provide or endorse pirated content. Peers can see your IP address.
 
 Tide 0.3.2 is distributed under the [MIT License](LICENSE).
 Third-party components retain their own licenses. The binary packages include
-third-party notices. Install aria2 separately through your package manager.
+third-party notices. The portable archive includes the separate GPL-licensed
+aria2c executable, its source, build script and license under `runtime/`.
 
 ## Upgrading
 
