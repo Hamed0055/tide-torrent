@@ -1,4 +1,4 @@
-# Tide 0.3.2 beta 2
+# Tide 0.3.2 beta 3
 
 Tide is a lightweight Wayland client for downloading and seeding torrents in the background.
 Written in Rust, it shares one aria2c process across active transfers.
@@ -16,7 +16,7 @@ Written in Rust, it shares one aria2c process across active transfers.
 
 ## Install
 
-Choose one method. Download packages from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.2).
+This local retro build is beta 3. Previous public packages are available from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.2).
 To verify downloaded packages, save `SHA256SUMS` alongside them and run
 `sha256sum --check --ignore-missing SHA256SUMS`.
 
@@ -30,7 +30,7 @@ Use this native package on Arch and its rolling derivatives. Pacman manages
 aria2 and the desktop libraries. The portable runtime is excluded.
 
 ```sh
-sudo pacman -U ./tide-torrent-0.3.2-2-x86_64.pkg.tar.zst
+sudo pacman -U ./tide-torrent-0.3.2-3-x86_64.pkg.tar.zst
 ```
 
 ### Portable Linux with Bash (x86_64, glibc 2.36 or newer)
@@ -57,7 +57,7 @@ Extract each archive in a separate directory.
 
 Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils, GNU coreutils,
 a C toolchain and current stable Rust.
-Build the tagged source directly from GitHub with Cargo.
+Build the previous public beta directly from GitHub with Cargo.
 
 ```sh
 cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.2 tide-torrent

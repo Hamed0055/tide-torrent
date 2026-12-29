@@ -49,7 +49,7 @@ fn main() -> iced::Result {
         .nth(1)
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
-        println!("Tide {} beta 2", env!("CARGO_PKG_VERSION"));
+        println!("Tide {} beta 3", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if open::forwarded() {
