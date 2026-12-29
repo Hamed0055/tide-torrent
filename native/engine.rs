@@ -1,0 +1,457 @@
+use std::path::Path;
+pub const SEEDS: [&str; 4] = ["Ratio 1", "Ratio 2", "Unlimited", "Off"];
+
+pub fn hash(link: &str) -> Option<&str> {
+    link.strip_prefix("magnet:?")?
+        .split('&')
+        .filter_map(|field| field.strip_prefix("xt=urn:btih:"))
+        .find(|h| {
+            (h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                || (h.len() == 32
+                    && h.bytes()
+                        .all(|b| b.is_ascii_alphabetic() || (b'2'..=b'7').contains(&b)))
+        })
+}
+pub fn validate(link: &str) -> Result<(), String> {
+    if hash(link).is_some() {
+        return Ok(());
+    }
+    if Path::new(link).is_absolute() && link.to_ascii_lowercase().ends_with(".torrent") {
+        return Path::new(link)
+            .is_file()
+            .then_some(())
+            .ok_or_else(|| format!("Torrent file not found: {link}"));
+    }
+    if let Some(url) = link
+        .strip_prefix("https://")
+        .or_else(|| link.strip_prefix("http://"))
+        && let Some((host, path)) = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .split_once('/')
+        && !host.is_empty()
+        && path.to_ascii_lowercase().ends_with(".torrent")
+    {
+        return Ok(());
+    }
+    Err("Use a BitTorrent magnet, a local .torrent file or a direct .torrent URL.".into())
+}
+pub fn magnet_for(link: &str) -> Option<String> {
+    let path = Path::new(link.split(['?', '#']).next()?);
+    let hash = path.file_stem()?.to_str()?;
+    (path.extension()?.eq_ignore_ascii_case("torrent")
+        && hash.len() == 40
+        && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| format!("magnet:?xt=urn:btih:{hash}"))
+}
+
+use crate::{Msg, Notifier, Settings, picker::Plan, rpc::Daemon, stats::Stats};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs, io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub enum Outcome {
+    Complete,
+    Stopped,
+    Failed(String),
+}
+#[derive(Default)]
+pub struct Snapshot {
+    pub stats: Stats,
+    pub outcome: Option<Outcome>,
+    pub control_error: Option<(bool, String)>,
+}
+type Shared = Arc<Mutex<Snapshot>>;
+pub struct Transfer {
+    pub settings: Settings,
+    pub snapshot: Shared,
+    pub paused: bool,
+    pub stopping: bool,
+    id: u64,
+    tx: mpsc::Sender<Request>,
+}
+
+impl Transfer {
+    pub fn drained(&self) -> bool {
+        self.snapshot.lock().unwrap().outcome.is_some()
+    }
+    fn send(&self, method: &'static str) -> io::Result<()> {
+        self.tx
+            .send(Request::Control(self.id, method))
+            .map_err(|_| io::Error::other("Backend stopped"))
+    }
+    pub fn pause(&mut self) -> io::Result<()> {
+        self.send(if self.paused { "unpause" } else { "forcePause" })?;
+        self.paused = !self.paused;
+        Ok(())
+    }
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.send("forceRemove")?;
+        self.stopping = true;
+        Ok(())
+    }
+}
+
+enum Request {
+    Add {
+        id: u64,
+        link: String,
+        options: Value,
+        settings: Settings,
+        snapshot: Shared,
+    },
+    Control(u64, &'static str),
+    Reset,
+    Quit,
+}
+#[derive(Default)]
+pub struct Backend {
+    worker: Option<(mpsc::Sender<Request>, thread::JoinHandle<()>)>,
+    hidden: Arc<AtomicBool>,
+    next: u64,
+}
+impl Backend {
+    pub fn hidden(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::Relaxed);
+    }
+    pub fn reset(&self) {
+        if let Some((tx, _)) = &self.worker {
+            let _ = tx.send(Request::Reset);
+        }
+    }
+    pub fn shutdown(&mut self) {
+        if let Some((tx, handle)) = self.worker.take() {
+            let _ = tx.send(Request::Quit);
+            let _ = handle.join();
+        }
+    }
+    pub fn start(
+        &mut self,
+        link: &str,
+        dir: &str,
+        seed: &str,
+        files: Option<&Plan>,
+        settings: Settings,
+        notify: Option<Notifier>,
+    ) -> io::Result<Transfer> {
+        let mut options = json!({"dir":dir});
+        if seed == "Off" {
+            options["seed-time"] = json!("0");
+        } else {
+            options["seed-ratio"] = json!(match seed {
+                "Unlimited" => "0",
+                "Ratio 2" => "2",
+                _ => "1",
+            });
+        }
+        if let Some((down, up)) = settings.limits() {
+            options["max-download-limit"] = json!(format!("{down}K"));
+            options["max-upload-limit"] = json!(format!("{up}K"));
+            if settings.mode == crate::settings::Mode::Lite {
+                options["bt-max-peers"] = json!("12");
+            }
+        }
+        if let Some(p) = files.filter(|p| !p.indices.is_empty()) {
+            options["select-file"] = json!(p.indices);
+            if !p.skipped.is_empty() {
+                let key = p
+                    .metadata
+                    .file_stem()
+                    .ok_or_else(|| io::Error::other("Invalid metadata filename"))?
+                    .to_string_lossy();
+                options["index-out"] = json!(
+                    p.skipped
+                        .iter()
+                        .map(|i| format!("{i}=.tide-pieces-{key}/{i}"))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        if self.worker.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let hidden = self.hidden.clone();
+            let handle = thread::Builder::new()
+                .name("tide-rpc".into())
+                .spawn(move || run(rx, notify, hidden))?;
+            self.worker = Some((tx, handle));
+        }
+        let tx = self.worker.as_ref().unwrap().0.clone();
+        self.next += 1;
+        let id = self.next;
+        let snapshot = Shared::default();
+        tx.send(Request::Add {
+            id,
+            link: link.into(),
+            options,
+            settings,
+            snapshot: snapshot.clone(),
+        })
+        .map_err(|_| io::Error::other("Backend stopped"))?;
+        Ok(Transfer {
+            settings,
+            snapshot,
+            paused: false,
+            stopping: false,
+            id,
+            tx,
+        })
+    }
+}
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.shutdown()
+    }
+}
+struct Item {
+    gid: String,
+    snapshot: Shared,
+    paused: bool,
+}
+fn add(d: &Daemon, link: &str, opts: Value) -> io::Result<String> {
+    let result = if Path::new(link).is_absolute() {
+        // Base64 plus JSON must fit the private daemon's 64 MiB request limit.
+        if fs::metadata(link)?.len() > 46 * 1024 * 1024 {
+            return Err(io::Error::other(
+                "Torrent metadata exceeds the 46 MiB RPC limit",
+            ));
+        }
+        let data = fs::read(link)?;
+        d.call(
+            "addTorrent",
+            vec![json!(STANDARD.encode(data)), json!([]), opts],
+        )?
+    } else {
+        d.call("addUri", vec![json!([link]), opts])?
+    };
+    result
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("Missing aria2 transfer ID"))
+}
+fn wake(notify: &mut Option<Notifier>) {
+    if let Some(tx) = notify {
+        let _ = tx.try_send(Msg::Tick);
+    }
+}
+fn poll(
+    d: &Daemon,
+    jobs: &mut HashMap<u64, Item>,
+    notify: &mut Option<Notifier>,
+) -> io::Result<()> {
+    let keys = json!([
+        "gid",
+        "status",
+        "errorMessage",
+        "errorCode",
+        "followedBy",
+        "seeder",
+        "completedLength",
+        "totalLength",
+        "downloadSpeed",
+        "uploadSpeed",
+        "connections"
+    ]);
+    let list = d.call("tellActive", vec![keys.clone()])?;
+    let active: HashMap<_, _> = list
+        .as_array()
+        .ok_or_else(|| io::Error::other("Missing active list"))?
+        .iter()
+        .filter_map(|v| Some((v["gid"].as_str()?, v)))
+        .collect();
+    let mut done = vec![];
+    for (id, item) in jobs.iter_mut() {
+        if item.paused {
+            continue;
+        }
+        let status;
+        let v = if let Some(v) = active.get(item.gid.as_str()) {
+            *v
+        } else {
+            match d.call("tellStatus", vec![json!(item.gid), keys.clone()]) {
+                Ok(result) => status = result,
+                Err(e) if e.kind() == io::ErrorKind::Other => {
+                    item.snapshot.lock().unwrap().outcome = Some(Outcome::Failed(e.to_string()));
+                    done.push(*id);
+                    wake(notify);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            &status
+        };
+        if let Some(next) = v["followedBy"][0].as_str() {
+            item.gid = next.into();
+            continue;
+        }
+        item.paused = v["status"] == "paused";
+        let mut state = item.snapshot.lock().unwrap();
+        let was_seed = state.stats.seed;
+        state.stats.read_rpc(v);
+        state.outcome = match v["status"].as_str() {
+            Some("complete") => Some(Outcome::Complete),
+            Some("removed") => Some(Outcome::Stopped),
+            Some("error") => Some(Outcome::Failed(
+                v["errorMessage"]
+                    .as_str()
+                    .unwrap_or("aria2 transfer failed")
+                    .into(),
+            )),
+            _ => None,
+        };
+        if state.outcome.is_some() {
+            done.push(*id);
+        }
+        if state.outcome.is_some() || (!was_seed && state.stats.seed) {
+            wake(notify)
+        }
+    }
+    for id in done {
+        if let Some(t) = jobs.remove(&id) {
+            let _ = d.call("removeDownloadResult", vec![json!(t.gid)]);
+        }
+    }
+    Ok(())
+}
+fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, hidden: Arc<AtomicBool>) {
+    let mut daemon = None;
+    let mut jobs = HashMap::<u64, Item>::new();
+    let mut next = Instant::now();
+    loop {
+        let request = if jobs.values().all(|t| t.paused) {
+            match rx.recv() {
+                Ok(r) => Some(r),
+                Err(_) => break,
+            }
+        } else {
+            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(r) => Some(r),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(_) => break,
+            }
+        };
+        match request {
+            Some(Request::Quit) => break,
+            Some(Request::Reset) => {
+                jobs.clear();
+                daemon = None;
+                continue;
+            }
+            Some(Request::Add {
+                id,
+                link,
+                options,
+                settings,
+                snapshot,
+            }) => {
+                let result = (|| {
+                    if daemon.is_none() {
+                        daemon = Some(Daemon::launch(settings)?)
+                    }
+                    add(daemon.as_ref().unwrap(), &link, options)
+                })();
+                match result {
+                    Ok(gid) => {
+                        // Discover newly resumed seeds promptly so they release download slots.
+                        next = next.min(Instant::now() + Duration::from_millis(600));
+                        jobs.insert(
+                            id,
+                            Item {
+                                gid,
+                                snapshot,
+                                paused: false,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        snapshot.lock().unwrap().outcome = Some(Outcome::Failed(e.to_string()));
+                        wake(&mut notify);
+                    }
+                }
+            }
+            Some(Request::Control(id, method)) => {
+                if let (Some(item), Some(d)) = (jobs.get_mut(&id), daemon.as_ref()) {
+                    match d.call(method, vec![json!(item.gid)]) {
+                        Ok(_) => item.paused = method == "forcePause",
+                        Err(e) => {
+                            let mut state = item.snapshot.lock().unwrap();
+                            state.control_error = Some((item.paused, e.to_string()));
+                            // Reconcile even a previously paused job if the session disappeared.
+                            item.paused = false;
+                            wake(&mut notify);
+                        }
+                    }
+                    next = Instant::now();
+                }
+            }
+            None => {
+                if let Err(e) = poll(daemon.as_ref().unwrap(), &mut jobs, &mut notify) {
+                    daemon = None;
+                    for (_, item) in jobs.drain() {
+                        item.snapshot.lock().unwrap().outcome =
+                            Some(Outcome::Failed(e.to_string()));
+                    }
+                    wake(&mut notify);
+                }
+                next = Instant::now()
+                    + Duration::from_secs(if hidden.load(Ordering::Relaxed) { 5 } else { 1 });
+            }
+        }
+        if jobs.is_empty() {
+            daemon = None;
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn rpc_respects_selected_files_and_pause() {
+    use std::time::Duration;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_str().unwrap();
+    let meta = root.path().join("input.torrent");
+    fs::write(&meta,b"d8:announce26:http://127.0.0.1:1/tracker4:infod5:filesld6:lengthi1e4:pathl1:aeed6:lengthi1e4:pathl1:beed6:lengthi1e4:pathl1:ceee4:name4:test12:piece lengthi16384e6:pieces20:012345678901234567897:privatei1eee").unwrap();
+    let d = Daemon::launch(Settings {
+        limited: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let gid = add(
+        &d,
+        meta.to_str().unwrap(),
+        json!({"dir":dir,"select-file":"2","index-out":["1=.cache/1","3=.cache/3"]}),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(300));
+    let files = d.call("getFiles", vec![json!(gid)]).unwrap();
+    assert_eq!(files[0]["selected"], "false");
+    assert_eq!(files[1]["selected"], "true");
+    assert_eq!(files[2]["selected"], "false");
+    assert!(
+        files[0]["path"].as_str().unwrap().ends_with(".cache/1"),
+        "{files}"
+    );
+    assert!(files[2]["path"].as_str().unwrap().ends_with(".cache/3"));
+    d.call("forcePause", vec![json!(gid)]).unwrap();
+    for _ in 0..50 {
+        let state = d
+            .call("tellStatus", vec![json!(gid), json!(["status"])])
+            .unwrap();
+        if state["status"] == "paused" {
+            d.call("unpause", vec![json!(gid)]).unwrap();
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("aria2 did not pause the job");
+}

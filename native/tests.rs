@@ -1,0 +1,309 @@
+use super::*;
+use crate::settings::Mode;
+#[test]
+fn batch_rejection_is_atomic() {
+    let mut app = App::new();
+    app.input = text_editor::Content::with_text("https://example.org/a\n--exec=bad");
+    assert!(app.add().is_err());
+    assert!(app.jobs.is_empty());
+}
+#[test]
+fn torrent_inputs() {
+    let mut app = App::new();
+    let root = tempfile::tempdir().unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    let file = root.path().join("file with spaces.torrent");
+    std::fs::write(&file, b"").unwrap();
+    app.update(Msg::DropFile(file));
+    app.append("magnet:?xt=urn:btih:0123456789012345678901234567890123456789");
+    app.append("magnet:?xt=urn:btih:0123456789012345678901234567890123456789&dn=other");
+    app.append("https://example.org/a.torrent?x=1");
+    app.add().unwrap();
+    assert_eq!(app.jobs.len(), 3);
+    for invalid in [
+        "https://example.org/video.mp4",
+        "https://example.org/torrent/123/page/",
+        "magnet:?xt=bad",
+        "--help",
+    ] {
+        assert!(validate(invalid).is_err())
+    }
+}
+
+#[test]
+fn magnet_requires_a_full_hex_filename() {
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    for prefix in ["/tmp/", "https://example.org/"] {
+        assert_eq!(
+            magnet_for(&format!("{prefix}{hash}.torrent")),
+            Some(format!("magnet:?xt=urn:btih:{hash}"))
+        );
+    }
+    assert_eq!(magnet_for("/tmp/test.torrent"), None);
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn malformed_http_torrent_does_not_report_success() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = format!("http://{}/bad.torrent", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut request = [0; 4096];
+        stream.read_exact(&mut request[..4]).unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-bittorrent\r\nContent-Length: 5\r\nConnection: close\r\n\r\nd4:in").unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = stream.read(&mut request);
+    });
+    check_invalid(&link);
+}
+
+#[cfg(test)]
+fn check_invalid(link: &str) {
+    let mut app = App::new();
+    app.dir = std::env::temp_dir().display().to_string();
+    app.input = text_editor::Content::with_text(link);
+    app.update(Msg::Add);
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(50));
+        app.update(Msg::Tick);
+        if app.picker.is_none() && app.jobs[0].run.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        app.jobs[0].status, "Invalid torrent",
+        "{}",
+        app.jobs[0].detail
+    );
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn staged_torrent_moves_before_seeding() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("done");
+    std::fs::create_dir(&dest).unwrap();
+    let stage = root.path().join("part");
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::write(stage.join("sample"), b"abc").unwrap();
+    let torrent = root.path().join("sample.torrent");
+    std::fs::write(&torrent,b"d8:announce26:http://127.0.0.1:1/tracker4:infod6:lengthi3e4:name6:sample12:piece lengthi16384e6:pieces20:\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9d7:privatei1eee").unwrap();
+    let mut app = App::new();
+    let queue = root.path().join("queue.json");
+    app.restore(queue.clone()).unwrap();
+    app.dir = dest.display().to_string();
+    app.temp = root.path().display().to_string();
+    app.input = text_editor::Content::with_text(torrent.to_str().unwrap());
+    app.seed = "Unlimited";
+    app.add().unwrap();
+    app.jobs[0].stage = Some(stage.clone());
+    for _ in 0..50 {
+        app.update(Msg::Tick);
+        if app.picker.as_ref().is_some_and(|p| !p.loading()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(app.jobs[0].run.is_none());
+    app.update(Msg::Download);
+    assert!(app.jobs[0].plan.is_some());
+    for _ in 0..150 {
+        app.update(Msg::Tick);
+        if app.jobs[0].reseed && app.jobs[0].stats.seed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let job = &app.jobs[0];
+    assert!(
+        job.reseed && job.stats.seed,
+        "{} {}",
+        job.status,
+        job.detail
+    );
+    assert!(!stage.exists());
+    assert_eq!(std::fs::read(dest.join("sample")).unwrap(), b"abc");
+    drop(app);
+    let mut app = App::new();
+    app.restore(queue).unwrap();
+    for _ in 0..100 {
+        app.update(Msg::Tick);
+        if app.jobs[0].stats.seed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(app.jobs[0].stats.seed);
+    assert_eq!(app.jobs[0].seed, "Unlimited");
+    assert_eq!(app.refresh_interval(false, true), None);
+    assert!(app.refresh_interval(false, false) > app.refresh_interval(true, false));
+    let limits = Settings {
+        mode: Mode::Medium,
+        limited: true,
+        ..Settings::default()
+    };
+    app.update(Msg::Apply(limits));
+    for _ in 0..150 {
+        app.update(Msg::Tick);
+        if app.jobs[0]
+            .run
+            .as_ref()
+            .is_some_and(|t| t.settings == limits && t.snapshot.lock().unwrap().stats.seed)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let worker = app.jobs[0].run.as_ref().unwrap();
+    assert_eq!(worker.settings, limits);
+    assert!(worker.snapshot.lock().unwrap().stats.seed);
+
+    app.update(Msg::Pause(0));
+    assert_eq!(app.refresh_interval(true, false), None);
+    drop(app);
+    let mut app = App::new();
+    app.restore(root.path().join("queue.json")).unwrap();
+    assert_eq!(app.settings, limits);
+    app.update(Msg::Apply(Settings::default()));
+    assert_eq!(app.jobs[0].status, "Paused");
+    assert!(app.jobs[0].run.is_none());
+    app.update(Msg::Pause(0));
+    assert!(app.jobs[0].run.is_some());
+    app.update(Msg::Stop(0));
+    for _ in 0..100 {
+        app.update(Msg::Tick);
+        if app.jobs[0].run.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(app.jobs[0].run.is_none());
+}
+
+#[test]
+fn duplicate_magnets_are_scoped_to_active_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    app.append(magnet);
+    app.add().unwrap();
+    app.jobs[0].status = "Paused".into();
+    app.append("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=alias");
+    assert!(app.add().is_err());
+    app.dir = root.path().join("other").display().to_string();
+    app.add().unwrap();
+    app.jobs[1].status = "Done".into();
+    app.append(magnet);
+    app.add().unwrap();
+    assert_eq!(app.jobs.len(), 3);
+}
+
+#[test]
+#[ignore = "manual performance benchmark, run with --release"]
+fn large_queue_view() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.temp.clear();
+    app.dir = root.path().display().to_string();
+    for i in 1..=100 {
+        app.append(&format!("magnet:?xt=urn:btih:{i:040x}"));
+    }
+    app.add().unwrap();
+    app.composing = false;
+    for (i, j) in app.jobs.iter_mut().enumerate() {
+        j.status = "Paused".into();
+        j.plan = Some(picker::Plan {
+            metadata: "test".into(),
+            indices: "1".into(),
+            skipped: vec![],
+            files: (0..1000)
+                .map(|k| (format!("Bundle{i}/files/{k}.bin"), 100))
+                .collect(),
+        });
+    }
+    const BUILDS: u32 = 40;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        for _ in 0..BUILDS {
+            std::hint::black_box(app.view());
+        }
+        println!(
+            "{:.3}",
+            start.elapsed().as_secs_f64() * 1000. / f64::from(BUILDS)
+        );
+    }
+}
+
+#[test]
+fn large_paused_queue_survives_streamed_checkpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("queue.json");
+    let mut app = App::new();
+    app.restore(path.clone()).unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.append("https://example.org/archive.torrent");
+    app.add().unwrap();
+    let job = &mut app.jobs[0];
+    job.status = "Paused".into();
+    job.plan = Some(picker::Plan {
+        metadata: root.path().join("archive.torrent"),
+        indices: "1-2000".into(),
+        skipped: vec![],
+        files: (1..=2000)
+            .map(|i| (format!("Archive/docs/{i}.txt"), i))
+            .collect(),
+    });
+    drop(app);
+    let mut restored = App::new();
+    restored.restore(path).unwrap();
+    let job = &restored.jobs[0];
+    assert_eq!(job.label(), "Archive");
+    assert!(job.run.is_none());
+    assert_eq!(job.status, "Paused");
+    let files = &job.plan.as_ref().unwrap().files;
+    assert_eq!(files.len(), 2000);
+    assert_eq!(
+        files.last().unwrap(),
+        &("Archive/docs/2000.txt".to_owned(), 2000)
+    );
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn download_all_releases_picker_and_preserves_choice() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = root.path().join("queue.json");
+    let mut app = App::new();
+    app.restore(queue.clone()).unwrap();
+    app.settings.limited = true;
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce";
+    app.append(magnet);
+    app.add().unwrap();
+    app.update(Msg::Tick);
+    assert!(app.picker.as_ref().unwrap().loading());
+    app.update(Msg::DownloadAll);
+    assert!(app.picker.is_none() && app.jobs[0].fetch.is_some());
+    app.append(magnet);
+    assert!(app.add().is_err());
+    app.update(Msg::Stop(0));
+    assert!(app.jobs[0].fetch.is_none());
+    drop(app);
+    let mut app = App::new();
+    app.restore(queue).unwrap();
+    assert_eq!(app.jobs[0].status, "Stopped");
+    assert!(app.jobs[0].all_files);
+    app.update(Msg::Retry(0));
+    assert!(app.picker.is_none() && app.jobs[0].fetch.is_some());
+    app.update(Msg::Stop(0));
+}
