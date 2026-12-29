@@ -14,7 +14,7 @@ tar xzf "$out/$name.tar.gz" -C "$stage"
 # The ELF loader expands $ORIGIN at runtime.
 # shellcheck disable=SC2016
 cargo rustc --release --locked -- -L "native=$work/link" \
-	-C 'link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/runtime/desktop'
+	-C 'link-arg=-Wl,--disable-new-dtags,-rpath,/usr/lib64:/usr/lib/x86_64-linux-gnu:/usr/lib:$ORIGIN/runtime/desktop'
 cp target/release/tide-torrent "$stage/$name/"
 cp -R "$work/runtime" "$stage/$name/"
 cp native/runtime.sh "$stage/$name/runtime/"

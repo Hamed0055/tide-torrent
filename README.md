@@ -36,7 +36,8 @@ sudo pacman -U ./tide-torrent-0.3.2-2-x86_64.pkg.tar.zst
 ### Portable Linux with Bash (x86_64, glibc 2.36 or newer)
 
 This download includes aria2c, its networking libraries, Wayland client
-libraries and libxkbcommon. Use it on a desktop with Bash, GNU coreutils,
+libraries and libxkbcommon. Standard system desktop libraries take priority.
+Use it on a desktop with Bash, GNU coreutils,
 libgcc, trusted CA certificates and system fonts. Install xdg-utils for
 **Open folder**. The included libraries update with the portable package.
 
