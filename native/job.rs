@@ -4,34 +4,54 @@ use crate::{
     engine::{Transfer, hash},
     stats, storage, verify,
 };
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 impl Job {
     pub(crate) fn label(&self) -> String {
-        // Display only. prepare() validates every path before accessing a destination.
+        let name = self.name();
+        if name.chars().nth(100).is_some() {
+            format!("{}...", name.chars().take(97).collect::<String>())
+        } else {
+            name.into_owned()
+        }
+    }
+
+    // Search the full display name, never the tracker URL or its parameters.
+    pub(crate) fn name(&self) -> Cow<'_, str> {
         if let Some((first, _)) = self.plan.as_ref().and_then(|p| p.files.first())
             && let Some(root) = first.split('/').next().filter(|name| !name.is_empty())
         {
-            return root.chars().take(100).collect();
+            return Cow::Borrowed(root);
         }
-        let label = if let Some(id) = hash(&self.link) {
-            self.link
+        if let Some(id) = hash(&self.link) {
+            let name = self
+                .link
+                .trim_start_matches("magnet:?")
                 .split('&')
                 .find_map(|s| s.strip_prefix("dn="))
-                .unwrap_or(id)
-        } else {
-            self.link
-                .split('?')
-                .next()
-                .unwrap_or_default()
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-        };
-        percent_encoding::percent_decode_str(label)
-            .decode_utf8_lossy()
-            .chars()
-            .take(100)
-            .collect()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            // Decode form spaces before percent escapes so %2B stays a plus.
+            if name.contains('+') {
+                return Cow::Owned(
+                    percent_encoding::percent_decode_str(&name.replace('+', " "))
+                        .decode_utf8_lossy()
+                        .into_owned(),
+                );
+            }
+            return percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+        }
+        if Path::new(&self.link).is_absolute() {
+            return Cow::Borrowed(self.link.rsplit('/').next().unwrap_or_default());
+        }
+        let label = self
+            .link
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        percent_encoding::percent_decode_str(label).decode_utf8_lossy()
     }
 
     pub(crate) fn finish_disk_task(

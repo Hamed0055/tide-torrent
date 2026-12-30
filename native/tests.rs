@@ -426,3 +426,18 @@ fn view_changes_leave_queue_on_disk_untouched() {
     restored.restore(path).unwrap();
     assert!(!restored.jobs[0].expanded && !restored.list.filtered());
 }
+
+#[test]
+fn search_uses_the_full_decoded_name_but_not_tracker_parameters() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.append(&format!("magnet:?dn=Linux+%2B+Docs+{}-edition&xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=private-tracker", "x".repeat(120)));
+    app.add().unwrap();
+    let job = &app.jobs[0];
+    assert!(job.label().starts_with("Linux + Docs "));
+    assert!(job.label().ends_with("..."));
+    assert!(app.list.matches(job, "edition"));
+    assert!(!app.list.matches(job, "private-tracker"));
+}

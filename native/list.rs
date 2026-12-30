@@ -37,7 +37,7 @@ impl List {
             Some("Errors") => job.failed(),
             Some(filter) => state == filter,
         };
-        matches && (query.is_empty() || job.label().to_lowercase().contains(query))
+        matches && (query.is_empty() || job.name().to_lowercase().contains(query))
     }
 }
 

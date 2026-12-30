@@ -89,12 +89,20 @@ impl App {
         }
         let query = self.list.query.trim().to_lowercase();
         let mut list = column![].spacing(10);
+        let (mut active, mut down, mut up) = (0, 0u64, 0u64);
         let mut can_pause = false;
         let mut can_resume = false;
         let matches: Vec<_> = self
             .jobs
             .iter()
             .enumerate()
+            .inspect(|(_, j)| {
+                if j.run.as_ref().is_some_and(|t| !t.paused && !t.stopping) {
+                    active += 1;
+                    down = down.saturating_add(j.stats.rates.0);
+                    up = up.saturating_add(j.stats.rates.1);
+                }
+            })
             .filter(|(_, j)| self.list.matches(j, &query))
             .inspect(|(_, j)| {
                 can_pause |= j.can_pause();
@@ -303,6 +311,16 @@ impl App {
                 .align_y(iced::Center),
             );
         }
+        if active > 0 {
+            body = body.push(
+                text(format!(
+                    "{active} active   Down {}/s   Up {}/s",
+                    size(down),
+                    size(up)
+                ))
+                .size(14),
+            );
+        }
         if !self.error.is_empty() {
             body = body.push(text(&self.error).size(14).style(text::danger));
         }
@@ -454,6 +472,9 @@ fn details(job: &Job) -> Element<'_, Msg> {
             .shaping(text::Shaping::Advanced)
             .wrapping(text::Wrapping::WordOrGlyph)
     };
+    if job.name().chars().nth(100).is_some() {
+        lines = lines.push(line(format!("Name       {}", job.name())));
+    }
     lines = lines.push(line(format!("Save in    {}", job.dir)));
     if let Some(stage) = &job.stage {
         lines = lines.push(line(format!("Working    {}", stage.display())));

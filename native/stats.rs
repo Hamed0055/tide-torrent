@@ -10,6 +10,8 @@ pub struct Stats {
     #[serde(skip)]
     pub uploaded: u64,
     #[serde(skip)]
+    pub rates: (u64, u64),
+    #[serde(skip)]
     pub total: u64,
 }
 pub fn size(bytes: u64) -> String {
@@ -25,6 +27,7 @@ pub fn size(bytes: u64) -> String {
 impl Stats {
     // aria2 omits the total size on seed updates and while reconnecting.
     pub fn update_from(&mut self, source: &Self) {
+        self.rates = source.rates;
         self.uploaded = source.uploaded;
         self.total = source.total;
         self.pct = source.pct;
@@ -60,8 +63,9 @@ impl Stats {
         }
         self.peers = number("connections").to_string();
         let down = number("downloadSpeed");
+        self.rates = (down, number("uploadSpeed"));
         self.down = format!("{}/s", size(down));
-        self.up = format!("{}/s", size(number("uploadSpeed")));
+        self.up = format!("{}/s", size(self.rates.1));
         self.eta.clear();
         if down > 0 && total > done && !self.seed {
             let seconds = (total - done).div_ceil(down);
@@ -111,6 +115,7 @@ fn rpc_progress_and_reconnect() {
     shown.read_rpc(&json!({"completedLength":"1024","totalLength":"4096","connections":"5","downloadSpeed":"1024"}));
     assert_eq!(shown.pct, 25.);
     assert_eq!(shown.eta, "0:00:03");
+    assert_eq!(shown.rates, (1024, 0));
     let mut next = Stats::default();
     next.read_rpc(&json!({"seeder":"true","connections":"2","uploadSpeed":"8192"}));
     shown.update_from(&next);
@@ -119,4 +124,5 @@ fn rpc_progress_and_reconnect() {
     assert!(shown.label(true).contains("8.0 KiB/s"));
     assert!(!shown.label(false).contains("KiB/s"));
     assert!(shown.eta.is_empty());
+    assert_eq!(shown.rates, (0, 8192));
 }
