@@ -1,11 +1,7 @@
-# Tide
+# Tide 0.4.1
 
 Tide is a lightweight Wayland client for downloading and seeding torrents in the background.
 Written in Rust, it shares one aria2c process across active transfers.
-
-This development branch includes changes since 0.4.0. Build it with
-`cargo build --release --locked` and run `./run.sh`. The package instructions
-below refer to the published 0.4.0 release.
 
 ## Features
 
@@ -38,7 +34,7 @@ Use this native package on Arch and its rolling derivatives. Pacman manages
 aria2 and the desktop libraries. The portable runtime is excluded.
 
 ```sh
-sudo pacman -U ./tide-torrent-0.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./tide-torrent-0.4.1-1-x86_64.pkg.tar.zst
 ```
 
 ### Portable Linux with Bash (x86_64, glibc 2.36 or newer)
@@ -50,14 +46,14 @@ libgcc, trusted CA certificates and system fonts. Install xdg-utils for
 **Open folder**. The included libraries update with the portable package.
 
 ```sh
-tar -xzf tide-torrent-0.4.0-linux-x86_64.tar.gz
-cd tide-torrent-0.4.0
+tar -xzf tide-torrent-0.4.1-linux-x86_64.tar.gz
+cd tide-torrent-0.4.1
 bash install.sh
 ```
 
 The installer adds a menu entry and `~/.local/bin/tide-torrent` for your user.
 To run without installing, use `./run.sh` in the extracted folder.
-The smaller `tide-torrent-0.4.0.tar.gz` uses the same commands with its
+The smaller `tide-torrent-0.4.1.tar.gz` uses the same commands with its
 own filename. It targets glibc 2.43 or newer and uses system dependencies.
 Extract each archive in a separate directory.
 
@@ -65,7 +61,7 @@ Extract each archive in a separate directory.
 
 Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils, GNU coreutils,
 a C toolchain and current stable Rust.
-From the 0.4.0 source checkout, run the following command.
+From the 0.4.1 source checkout, run the following command.
 
 ```sh
 cargo install --locked --path .
@@ -74,8 +70,8 @@ cargo install --locked --path .
 Alternatively, extract the release's Cargo source package in a clean directory.
 
 ```sh
-tar -xzf tide-torrent-0.4.0.crate
-cargo install --locked --path ./tide-torrent-0.4.0
+tar -xzf tide-torrent-0.4.1.crate
+cargo install --locked --path ./tide-torrent-0.4.1
 ```
 
 Cargo installs the command only. Run `tide-torrent --version` to check the
@@ -91,7 +87,7 @@ Tide does not provide or endorse pirated content. Peers can see your IP address.
 
 ## License
 
-Tide 0.4.0 is distributed under the [MIT License](LICENSE).
+Tide 0.4.1 is distributed under the [MIT License](LICENSE).
 Third-party components retain their own licenses. The binary packages include
 third-party notices. The portable archive includes the separate GPL-licensed
 aria2c executable, its source, build script and license under `runtime/`.
@@ -99,11 +95,15 @@ aria2c executable, its source, build script and license under `runtime/`.
 ## Upgrading
 
 Quit any running Tide instance, including its tray icon, before launching
-0.4.0. The existing queue, settings, cached metadata, partial files and
-paused states use the same locations as 0.2.0 through 0.3.2. No import is required.
+0.4.1. The existing queue, settings, cached metadata, partial files and
+paused states use the same locations as 0.2.0 through 0.4.0. No import is required.
 Back up the private configuration directory before testing on real data.
-Do not run two versions on the same downloads. To roll back, quit 0.4.0
-and launch [0.3.2 beta 3](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.3).
+Do not run two versions on the same downloads. To roll back, quit 0.4.1
+and launch [0.4.0](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.4.0).
+Older versions ignore the new queue limits. Keep a backup of settings.json
+if you plan to edit settings in an older version.
+
+The earlier [0.3.2 beta 3](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.3) is also available.
 To build that specific fallback from source, use the pinned tag.
 
 ```sh
