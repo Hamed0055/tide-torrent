@@ -1,6 +1,11 @@
 //! Queue presentation. Disk checks and transfer scheduling belong outside the view.
 use crate::engine::magnet_for;
 use crate::{App, Msg, Settings, engine::SEEDS, settings::Mode};
+use crate::{
+    Job,
+    list::{FILTERS, PAGE},
+    stats::size,
+};
 use iced::{
     Element, Fill,
     widget::{
@@ -82,23 +87,27 @@ impl App {
         if let Some(draft) = self.draft {
             return draft.view(&self.error);
         }
-        let mut list = column![].spacing(12);
-        for (i, j) in self.jobs.iter().enumerate() {
-            let status = match &j.run {
-                Some(t) if t.stopping && j.status == "Running" => "Reconnecting",
-                Some(t) if t.stopping => "Stopping",
-                Some(t) if t.paused => "Paused",
-                Some(_) if j.stats.seed => "Seeding",
-                Some(_) => "Downloading",
-                _ => j.status.as_str(),
-            };
+        let query = self.list.query.trim().to_lowercase();
+        let mut list = column![].spacing(10);
+        let mut can_pause = false;
+        let mut can_resume = false;
+        let matches: Vec<_> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| self.list.matches(j, &query))
+            .inspect(|(_, j)| {
+                can_pause |= j.can_pause();
+                can_resume |= j.status == "Paused";
+            })
+            .collect();
+        let count = matches.len();
+        let pages = count.div_ceil(PAGE);
+        let page = self.list.page.min(pages.saturating_sub(1));
+        for (i, j) in matches.into_iter().skip(page * PAGE).take(PAGE) {
+            let status = j.display_status();
             let complete = matches!(status, "Done" | "Seeding" | "Already downloaded");
-            let failed = status.contains("failed")
-                || status.starts_with("Failed")
-                || matches!(
-                    status,
-                    "File conflict" | "Invalid torrent" | "Move interrupted"
-                );
+            let failed = j.failed();
             let badge = container(text(status).size(14))
                 .padding([3, 8])
                 .style(if failed {
@@ -122,12 +131,17 @@ impl App {
             let mut controls = row![
                 button(text("Open folder").size(14))
                     .style(button::text)
-                    .on_press(Msg::Folder(i))
+                    .on_press(Msg::Folder(i)),
+                button(text(if j.expanded { "Less" } else { "Details" }).size(14))
+                    .style(button::text)
+                    .on_press(Msg::Details(i))
             ]
             .spacing(8)
             .align_y(iced::Center);
-            if j.fetch.is_some() {
-                controls = controls.push(button("Stop").style(secondary).on_press(Msg::Stop(i)));
+            if j.fetch.is_some() || j.status == "Queued" {
+                controls = controls
+                    .push(button("Pause").style(primary).on_press(Msg::Pause(i)))
+                    .push(button("Stop").style(secondary).on_press(Msg::Stop(i)));
             } else if let Some(t) = &j.run {
                 if !t.stopping {
                     controls = controls.push(
@@ -205,6 +219,9 @@ impl App {
                         .size(14)
                         .style(if failed { text::danger } else { text::default }),
                 );
+            }
+            if j.expanded {
+                card = card.push(details(j));
             }
             list = list.push(
                 container(card.push(controls.wrap()))
@@ -289,23 +306,77 @@ impl App {
         if !self.error.is_empty() {
             body = body.push(text(&self.error).size(14).style(text::danger));
         }
-        let active = self
-            .jobs
-            .iter()
-            .filter(|j| j.run.as_ref().is_some_and(|t| !t.paused && !t.stopping))
-            .count();
-        body = body.push(
-            row![
-                heading(format!("Transfers ({})", self.jobs.len()), 18),
-                space::horizontal(),
-                text(format!("{active} active")).size(14)
-            ]
-            .align_y(iced::Center),
-        );
+        let filtered = self.list.filtered();
+        let title = if filtered {
+            format!("Transfers ({count}/{})", self.jobs.len())
+        } else {
+            format!("Transfers ({count})")
+        };
+        let mut header = row![heading(title, 17), space::horizontal()]
+            .spacing(6)
+            .align_y(iced::Center);
+        if !self.jobs.is_empty() {
+            let pause = if filtered {
+                "Pause matches"
+            } else {
+                "Pause all"
+            };
+            let resume = if filtered {
+                "Resume matches"
+            } else {
+                "Resume all"
+            };
+            header = header
+                .push(
+                    button(text(pause).size(13))
+                        .padding([5, 7])
+                        .style(secondary)
+                        .on_press_maybe(can_pause.then_some(Msg::PauseMatches(true))),
+                )
+                .push(
+                    button(text(resume).size(13))
+                        .padding([5, 7])
+                        .style(secondary)
+                        .on_press_maybe(can_resume.then_some(Msg::PauseMatches(false))),
+                );
+        }
+        body = body.push(header);
         if self.jobs.is_empty() {
             body = body.push(text("No transfers yet. Choose files to start a download.").size(15));
         } else {
+            let mut search = row![
+                text_input("Search torrents  [Ctrl+F]", &self.list.query)
+                    .id("search")
+                    .size(15)
+                    .on_input(Msg::Search),
+                pick_list(
+                    FILTERS,
+                    Some(self.list.filter.unwrap_or("All")),
+                    Msg::Filter
+                )
+                .text_size(15)
+            ]
+            .spacing(8)
+            .align_y(iced::Center);
+            if filtered {
+                search = search.push(
+                    button(text("Reset").size(14))
+                        .style(secondary)
+                        .on_press(Msg::ResetList),
+                );
+            }
+            body = body.push(search);
+            if count == 0 {
+                body = body
+                    .push(text("No matching transfers. Reset to see the whole queue.").size(14));
+            }
+            if pages > 1 {
+                body = body.push(pager(page, pages));
+            }
             body = body.push(list);
+            if pages > 1 {
+                body = body.push(pager(page, pages));
+            }
         }
         let toolbar = row![
             iced::widget::image(self.logo.clone()).width(28).height(28),
@@ -357,4 +428,65 @@ impl App {
         .padding(6)
         .into()
     }
+}
+
+fn pager(page: usize, pages: usize) -> Element<'static, Msg> {
+    row![
+        button("Previous")
+            .style(secondary)
+            .on_press_maybe(page.checked_sub(1).map(Msg::Page)),
+        space::horizontal(),
+        text(format!("Page {} of {pages}", page + 1)).size(14),
+        space::horizontal(),
+        button("Next")
+            .style(secondary)
+            .on_press_maybe((page + 1 < pages).then_some(Msg::Page(page + 1))),
+    ]
+    .align_y(iced::Center)
+    .into()
+}
+
+fn details(job: &Job) -> Element<'_, Msg> {
+    let mut lines = column![].spacing(4);
+    let line = |s: String| {
+        text(s)
+            .size(14)
+            .shaping(text::Shaping::Advanced)
+            .wrapping(text::Wrapping::WordOrGlyph)
+    };
+    lines = lines.push(line(format!("Save in    {}", job.dir)));
+    if let Some(stage) = &job.stage {
+        lines = lines.push(line(format!("Working    {}", stage.display())));
+    }
+    if let Some(plan) = &job.plan {
+        if plan.files.is_empty() {
+            lines = lines.push(line("Selection  All files".into()));
+        } else {
+            let (count, bytes) = plan
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| plan.skipped.binary_search(&(i + 1)).is_err())
+                .fold((0, 0u64), |(count, sum), (_, (_, bytes))| {
+                    (count + 1, sum.saturating_add(*bytes))
+                });
+            lines = lines.push(line(format!(
+                "Selection  {count} of {} files ({})",
+                plan.files.len(),
+                size(bytes)
+            )));
+        }
+    }
+    if job.run.is_some() {
+        let ratio = if job.stats.total == 0 {
+            "-".to_owned()
+        } else {
+            format!("{:.2}", job.stats.uploaded as f64 / job.stats.total as f64)
+        };
+        lines = lines.push(line(format!(
+            "Session    {} uploaded   Ratio {ratio}",
+            size(job.stats.uploaded)
+        )));
+    }
+    lines.into()
 }

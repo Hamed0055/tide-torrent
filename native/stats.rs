@@ -7,6 +7,10 @@ pub struct Stats {
     peers: String,
     eta: String,
     pub seed: bool,
+    #[serde(skip)]
+    pub uploaded: u64,
+    #[serde(skip)]
+    pub total: u64,
 }
 pub fn size(bytes: u64) -> String {
     let mut v = bytes as f64;
@@ -21,6 +25,8 @@ pub fn size(bytes: u64) -> String {
 impl Stats {
     // aria2 omits the total size on seed updates and while reconnecting.
     pub fn update_from(&mut self, source: &Self) {
+        self.uploaded = source.uploaded;
+        self.total = source.total;
         self.pct = source.pct;
         self.seed = source.seed;
         if !source.size.is_empty() {
@@ -40,6 +46,10 @@ impl Stats {
         };
         let total = number("totalLength");
         let done = number("completedLength");
+        self.uploaded = number("uploadLength");
+        if total > 0 {
+            self.total = total;
+        }
         self.seed = status["seeder"] == "true" || status["seeder"] == true;
         if total > 0 {
             self.size = size(total);

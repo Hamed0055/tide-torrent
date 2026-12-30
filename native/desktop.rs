@@ -134,6 +134,17 @@ impl Desktop {
                     (Key::Named(Named::Escape), false) if self.app.draft.is_some() => Msg::Settings,
                     (Key::Character(","), true) if self.app.draft.is_none() => Msg::Settings,
                     _ if self.app.draft.is_some() => return Task::none(),
+                    (Key::Character("f"), true) if !self.app.jobs.is_empty() => {
+                        self.app.composing = false;
+                        return Task::batch([
+                            operation::snap_to("queue", operation::RelativeOffset::START),
+                            operation::focus("search"),
+                        ]);
+                    }
+                    (Key::Named(Named::Escape), false) if self.app.list.filtered() => {
+                        self.app.list = Default::default();
+                        return operation::snap_to("queue", operation::RelativeOffset::START);
+                    }
                     (Key::Character("n"), true) => Msg::Compose(true),
                     (Key::Named(Named::Enter), true)
                         if self.app.composing && !self.app.input.text().trim().is_empty() =>
@@ -143,6 +154,10 @@ impl Desktop {
                     _ => return Task::none(),
                 };
                 return self.update(Event::Input(msg));
+            }
+            Event::Input(msg @ Msg::Page(_)) => {
+                self.app.update(msg);
+                return operation::snap_to("queue", operation::RelativeOffset::START);
             }
             Event::Input(msg @ (Msg::Compose(true) | Msg::DropFile(_))) => {
                 self.app.update(msg);

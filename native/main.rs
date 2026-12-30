@@ -1,6 +1,7 @@
 mod desktop;
 mod engine;
 mod job;
+mod list;
 mod open;
 mod picker;
 mod queue;
@@ -78,10 +79,13 @@ struct App {
     temp: String,
     seed: &'static str,
     jobs: Vec<Job>,
+    list: list::List,
     error: String,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Job {
+    #[serde(skip)]
+    expanded: bool,
     #[serde(default)]
     plan: Option<picker::Plan>,
     #[serde(default)]
@@ -123,6 +127,12 @@ enum Msg {
     RetryAll(usize),
     Tick,
     Pause(usize),
+    PauseMatches(bool),
+    Search(String),
+    ResetList,
+    Filter(&'static str),
+    Page(usize),
+    Details(usize),
     Stop(usize),
     Folder(usize),
     Retry(usize),
@@ -158,6 +168,7 @@ impl App {
             temp,
             seed: SEEDS[0],
             jobs: vec![],
+            list: list::List::default(),
             queue: None,
             picker: None,
             error: String::new(),
@@ -234,6 +245,7 @@ impl App {
                 continue;
             }
             batch.push(Job {
+                expanded: false,
                 link: link.into(),
                 dir: self.dir.clone(),
                 seed: self.seed.into(),
@@ -254,6 +266,7 @@ impl App {
             return Err("Enter a new link or torrent path".into());
         }
         storage::folders(&self.dir, &self.temp).map_err(|e| e.to_string())?;
+        self.list = list::List::default();
         self.jobs.extend(batch);
         self.input = text_editor::Content::new();
         Ok(())
@@ -392,26 +405,32 @@ impl App {
                 }
                 Ok(())
             }
+            Msg::ResetList => {
+                self.list = list::List::default();
+                return;
+            }
+            Msg::Search(query) => {
+                self.list.query = query;
+                self.list.page = 0;
+                return;
+            }
+            Msg::Filter(filter) => {
+                self.list.filter = (filter != "All").then_some(filter);
+                self.list.page = 0;
+                return;
+            }
+            Msg::Page(page) => {
+                self.list.page = page;
+                return;
+            }
+            Msg::Details(i) => {
+                self.jobs[i].expanded = !self.jobs[i].expanded;
+                return;
+            }
+            Msg::PauseMatches(pause) => self.pause_matches(pause),
             Msg::Pause(i) => {
                 let job = &mut self.jobs[i];
-                if let Some(t) = &mut job.run {
-                    if t.paused && t.settings.connection_changes(self.settings) {
-                        t.stop()
-                            .map(|_| job.status = "Running".into())
-                            .map_err(|e| e.to_string())
-                    } else {
-                        t.pause()
-                            .map(|_| {
-                                job.status = if t.paused { "Paused" } else { "Running" }.into()
-                            })
-                            .map_err(|e| e.to_string())
-                    }
-                } else {
-                    if job.status == "Paused" {
-                        job.status = "Queued".into()
-                    }
-                    Ok(())
-                }
+                job.set_paused(job.status != "Paused")
             }
             Msg::Folder(i) => {
                 let job = &self.jobs[i];
@@ -602,12 +621,31 @@ impl App {
             if job.status == "Queued" {
                 let metadata = job.all_files && job.plan.is_none();
                 if (metadata && fetching >= METADATA_SLOTS)
-                    || (!metadata && active >= DOWNLOAD_SLOTS)
+                    || (!metadata
+                        && active >= DOWNLOAD_SLOTS
+                        && !(job.run.is_some() && job.stats.seed))
                 {
                     continue;
                 }
                 changed = true;
                 job.detail.clear();
+                if let Some(t) = &mut job.run {
+                    debug_assert!(t.paused);
+                    debug_assert!(!t.settings.connection_changes(self.settings));
+                    match t.pause() {
+                        Ok(()) => {
+                            job.status = "Running".into();
+                            if !job.stats.seed {
+                                active += 1;
+                            }
+                        }
+                        Err(e) => {
+                            job.status = "Paused".into();
+                            job.detail = e.to_string();
+                        }
+                    }
+                    continue;
+                }
                 if metadata {
                     match picker::Picker::new(0, &job.link, self.settings) {
                         Ok(fetch) => {

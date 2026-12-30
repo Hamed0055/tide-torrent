@@ -353,3 +353,62 @@ fn missing_working_directory_does_not_restart_at_destination() {
     assert_eq!(app.jobs[0].status, "File conflict");
     assert!(!stage.exists());
 }
+
+#[test]
+fn bulk_actions_match_names_and_status_across_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    for i in 0..list::PAGE + 2 {
+        app.append(&format!("https://example.org/Archive-{i}.torrent"));
+    }
+    app.append("https://example.org/other.torrent");
+    app.add().unwrap();
+    for j in &mut app.jobs {
+        j.status = "Queued".into();
+    }
+    app.jobs[0].status = "Stopped".into();
+    app.jobs.last_mut().unwrap().status = "Paused".into();
+    app.update(Msg::Search("ARCHIVE".into()));
+    app.update(Msg::Filter("Waiting"));
+    app.update(Msg::Page(1));
+    app.update(Msg::PauseMatches(true));
+    assert_eq!(app.jobs[0].status, "Stopped");
+    assert!(app.jobs[1..].iter().all(|j| j.status == "Paused"));
+    app.update(Msg::Filter("Paused"));
+    assert_eq!(app.list.page, 0);
+    app.pause_matches(false).unwrap();
+    assert_eq!(app.jobs[0].status, "Stopped");
+    assert_eq!(app.jobs.last().unwrap().status, "Paused");
+    assert!(
+        app.jobs[1..list::PAGE + 2]
+            .iter()
+            .all(|j| j.status == "Queued")
+    );
+    app.update(Msg::ResetList);
+    assert!(!app.list.filtered());
+}
+
+#[test]
+fn view_changes_leave_queue_on_disk_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("queue.json");
+    let mut app = App::new();
+    app.restore(path.clone()).unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.append("https://example.org/item.torrent");
+    app.add().unwrap();
+    app.jobs[0].status = "Paused".into();
+    app.checkpoint();
+    app.update(Msg::Details(0));
+    app.update(Msg::Search("Item".into()));
+    app.update(Msg::Filter("Paused"));
+    assert!(app.jobs[0].expanded);
+    assert!(!path.with_extension("previous.json").exists());
+    drop(app);
+    let mut restored = App::new();
+    restored.restore(path).unwrap();
+    assert!(!restored.jobs[0].expanded && !restored.list.filtered());
+}

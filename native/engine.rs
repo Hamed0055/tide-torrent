@@ -280,6 +280,7 @@ fn poll(
         "totalLength",
         "downloadSpeed",
         "uploadSpeed",
+        "uploadLength",
         "connections"
     ]);
     let list = d.call("tellActive", vec![keys.clone()])?;
