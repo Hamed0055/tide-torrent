@@ -20,12 +20,14 @@ XDG_RUNTIME_DIR="$sandbox" XDG_CONFIG_HOME="$sandbox/config" \
 
 | Area | Files under native/ |
 | --- | --- |
-| Events, queue slots, batch validation | main.rs |
+| Events and batch validation | main.rs |
+| Transfer slots, preemption and lookup limits | scheduler.rs |
 | Window lifecycle, shortcuts, single instance, tray | desktop.rs, open.rs, tray.rs |
 | Filtered queue actions and display state | list.rs |
 | Transfer cards and styles | view.rs |
-| Bandwidth and discovery preferences | settings.rs |
-| Metadata lookup, selection and file indices | picker.rs |
+| Queue, bandwidth and discovery preferences | settings.rs |
+| Background metadata retrieval and inspection | picker/loader.rs |
+| Selection and file indices | picker.rs |
 | Individual job preparation, verification and moves | job.rs, verify.rs, storage.rs |
 | Shared session, authenticated RPC and progress | engine.rs, rpc.rs, stats.rs |
 | Queue locking, restore, checkpoints and shutdown | queue.rs |
@@ -46,6 +48,10 @@ XDG_RUNTIME_DIR="$sandbox" XDG_CONFIG_HOME="$sandbox/config" \
   Check both cases when changing RPC polling or shutdown handling.
 - Keep queue and picker indices stable under filtering, paging and sorting.
   Bulk actions target all matches. The stored file order must never change.
+- Route picker actions by their unique ID. A batch may reuse a window after
+  the previous job closes. A stale event must never select a different job.
+- Keep filesystem syncs on the queue writer and drain it before unlocking.
+  Recovered queues are saved synchronously before normal operation resumes.
 - Never resume an older recovered queue without user action. Test damaged
   primary and previous files separately.
 

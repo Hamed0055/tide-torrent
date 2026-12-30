@@ -1,12 +1,18 @@
-# Tide 0.4.0
+# Tide
 
 Tide is a lightweight Wayland client for downloading and seeding torrents in the background.
 Written in Rust, it shares one aria2c process across active transfers.
 
+This development branch includes changes since 0.4.0. Build it with
+`cargo build --release --locked` and run `./run.sh`. The package instructions
+below refer to the published 0.4.0 release.
+
 ## Features
 
 - Open magnets, local torrent files and direct links to torrent files.
-- Search files by path, sort by size, select matching files or choose **Download all** while waiting.
+- Download everything directly or open independent file selection windows.
+- Search files by path, sort by size and select matching files.
+- Set separate limits for downloads, seeds, total active transfers and metadata lookups.
 - Filter transfers by name and status. Pause and resume the whole queue or just the matches.
 - Pause, resume and retry transfers. Keep the queue and settings across restarts.
 - Track aggregate speeds, peers, size, progress, ETA and session upload ratio.
@@ -111,12 +117,18 @@ first, since 0.2.0 does not recognize that new state.
 
 Drop .torrent files into the window, paste magnets or direct .torrent URLs
 one per line, or open them with Tide from your desktop. Choose a download
-folder and press **Choose files**. The checklist opens in a separate window.
-You can still use the main queue while selecting files. Magnets
-need a peer with metadata. Check the files you want, or use **Clear** and
-pick a few. Press **Download** to start. Closing the checklist or pressing **Cancel** skips that torrent.
-For batches, the next torrent appears in the same checklist window.
-Missing folders are created automatically.
+folder. Tide creates missing folders automatically.
+
+- **Download all** queues every file from each input without opening a checklist.
+  Tide looks for existing data before starting a new download.
+- **Choose files** opens a separate checklist. Select files and press
+  **Download**. Closing the window or pressing **Cancel** skips that torrent.
+
+While a magnet is waiting for peers, return to the main window, paste another
+link and press **Choose files** again. Each submission gets its own window.
+A group of links pasted together shares one window and advances one at a
+time. **Show files** brings an open checklist back into view. Ctrl+N from a
+checklist requests focus for the main window so you can add another link.
 
 ### Finding files
 
@@ -142,6 +154,23 @@ file totals when available and uploaded bytes for the current aria2 session.
 The session ratio divides uploaded bytes by total transfer size. The speed
 summary covers the entire queue even while filtering.
 
+### Queue limits
+
+Open **Settings** and edit **Queue**. Changes apply when you save.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| Downloads | 3 | Limits simultaneous downloads, including verification and moves. |
+| Seeding uploads | Unlimited | Limits completed torrents seeding at once. A downloading torrent can still upload pieces. |
+| Total active | Unlimited | Caps downloads and seeds together. Downloads take priority. |
+| Metadata lookups | 3 | Allows 1 to 8 simultaneous lookups across checklists and direct downloads. |
+
+Enter 1 to 1000 for the first three limits or clear a field for unlimited.
+The shared backend has a ceiling of 1000 active transfers. Lower limits
+queue excess transfers. They resume as slots open. Manually paused jobs
+stay paused. Disk checks and moves already in progress finish normally.
+Lowering the lookup limit can restart excess lookups later.
+
 ### Queue recovery
 
 Tide keeps the previous saved queue in `queue.previous.json` beside
@@ -153,17 +182,15 @@ Backups contain private torrent links. They do not contain downloaded data.
 
 ### Slow magnets
 
-Press **Download all** while the picker is fetching metadata to close
-the checklist and queue every file. Tide keeps the lookup connected if
-one of its three background metadata slots is available. Other magnets
-wait in the queue until a slot opens. You can hide Tide, add another torrent or
-stop the pending lookup in the queue. If the lookup fails, retry from
-the queue. Tide never switches to downloading everything on a timer.
+A magnet needs a peer with metadata. Press **Download all** in a waiting
+checklist to queue every file and keep the lookup running in the background.
+Once a slot opens, waiting links start automatically. You can add another
+torrent or stop the pending lookup in the queue. If a lookup fails, retry it
+from the queue. Tide never switches to downloading everything on a timer.
 
-A magnet still needs a peer with metadata. Download all bypasses the
-file list, including the size preview and preflight check for an existing
-copy. Unchecked payloads download in an isolated working folder. The final
-move still refuses to replace existing data.
+The shortcut inside a waiting checklist can skip file inspection, including
+the size preview and the check for an existing copy. Tide downloads into an
+isolated working folder and refuses to overwrite files at the destination.
 
 Tide remembers confirmed file selections and caches the torrent metadata
 with the queue. A BitTorrent piece may span several files. When that happens,
@@ -179,8 +206,7 @@ The default seed target is 1:1. Unlimited keeps seeding until stopped.
 Peers can see your IP address. A magnet recovered from a damaged torrent
 uses the hash in the filename. Only use it if you trust the filename.
 
-Tide starts up to three downloads at a time. Paused transfers and seeds
-do not block new downloads. Pause affects only the selected torrent. The queue resumes at startup. Paused, stopped
+The queue resumes at startup. Paused, stopped
 and failed jobs wait for your action. aria2 may recheck data and reset its
 session ratio after a restart. Remove only clears the queue entry.
 
@@ -206,7 +232,7 @@ when unfocused. In the tray it checks every five seconds during downloads,
 or every 15 seconds if all active transfers are seeding. Reopening the
 window requests fresh stats immediately.
 Empty and fully paused queues need no recurring status queries.
-Metadata lookups and disk moves use separate completion checks.
+Metadata workers notify Tide when a file list is ready. Disk moves use separate completion checks.
 
 ## Speed and privacy
 
