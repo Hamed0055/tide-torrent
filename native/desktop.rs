@@ -177,6 +177,17 @@ impl Desktop {
                         (Key::Character("f"), true) => {
                             operation::focus(format!("file-search-{}", p.id))
                         }
+                        (Key::Character("n"), true) => {
+                            let mut tasks = vec![
+                                window::minimize(self.main, false),
+                                window::gain_focus(self.main),
+                            ];
+                            if self.app.draft.is_none() {
+                                self.app.composing = true;
+                                tasks.push(show_form());
+                            }
+                            Task::batch(tasks)
+                        }
                         _ => Task::none(),
                     };
                 }
@@ -379,6 +390,9 @@ fn pasted_link_gets_its_own_picker_while_first_lookup_stalls() {
     let _ = d.update(Event::Input(Msg::Add));
     let first = *d.files.values().next().unwrap();
     let old = d.picker(first).unwrap().1.id;
+    let _ = d.update(Event::Input(Msg::Compose(false)));
+    let _ = d.update(Event::Shortcut(first, Key::Character("n".into()), true));
+    assert!(d.app.composing && d.picker(first).is_some());
     let fast = TcpListener::bind("127.0.0.1:0").unwrap();
     let link = format!("http://{}/fast.torrent", fast.local_addr().unwrap());
     let _ = d.update(Event::Input(Msg::Edit(text_editor::Action::Edit(

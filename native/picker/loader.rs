@@ -73,7 +73,8 @@ fn run(
     listing: bool,
 ) -> io::Result<()> {
     let mut child = cmd.spawn()?;
-    let poll = Duration::from_millis(if listing { 10 } else { 125 });
+    let mut poll = Duration::from_millis(10);
+    let ceiling = Duration::from_millis(if listing { 10 } else { 500 });
     loop {
         if let Some(status) = child.try_wait()? {
             return if status.success() {
@@ -87,7 +88,11 @@ fn run(
             };
         }
         match requests.recv_timeout(poll) {
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Stay responsive for fast links, then back off on stalled magnets.
+                poll = (poll * 2).min(ceiling);
+                continue;
+            }
             Ok(()) => {
                 *skip = true;
                 if !listing {

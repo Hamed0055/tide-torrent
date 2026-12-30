@@ -600,3 +600,29 @@ fn lowering_and_raising_lookup_limit_keeps_the_other_chooser() {
     assert!(app.jobs.iter().all(Job::fetching));
     assert_eq!(app.jobs.iter().filter_map(Job::picker).count(), 2);
 }
+
+#[test]
+#[ignore = "requires aria2c"]
+fn magnet_fallback_does_not_reuse_download_all_or_take_over_another_picker() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.restore(root.path().join("queue.json")).unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.settings.limited = true;
+    let file = root
+        .path()
+        .join("0123456789abcdef0123456789abcdef01234567.torrent");
+    std::fs::write(&file, b"invalid").unwrap();
+    app.append(file.to_str().unwrap());
+    app.append("magnet:?xt=urn:btih:1234567890123456789012345678901234567890&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce");
+    app.add(false).unwrap();
+    app.jobs[0].status = "Invalid torrent".into();
+    app.jobs[0].all_files = true;
+    app.update(Msg::Tick);
+    let id = app.jobs[1].picker().unwrap().id;
+    app.update(Msg::Magnet(0));
+    assert_ne!(app.jobs[0].batch, app.jobs[1].batch);
+    assert_eq!(app.jobs[1].picker().unwrap().id, id);
+    assert!(!app.jobs[0].all_files && app.jobs[0].picker().is_some());
+}

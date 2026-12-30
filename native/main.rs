@@ -184,18 +184,18 @@ impl App {
         }) {
             return Some(Duration::from_millis(500));
         }
-        // Workers wake us directly. Keep a slow fallback if the event channel was full.
-        if self.jobs.iter().any(Job::fetching) && !focused {
-            return Some(Duration::from_secs(5));
-        }
         if hidden
-            || !self.jobs.iter().any(Job::fetching)
-                && !self
-                    .jobs
-                    .iter()
-                    .any(|j| j.run.as_ref().is_some_and(|t| !t.paused))
+            || !self
+                .jobs
+                .iter()
+                .any(|j| j.run.as_ref().is_some_and(|t| !t.paused))
         {
-            return None;
+            // Workers notify immediately. Only keep a slow fallback for a full event channel.
+            return self
+                .jobs
+                .iter()
+                .any(Job::fetching)
+                .then_some(Duration::from_secs(5));
         }
         if !focused || self.draft.is_some() {
             return Some(Duration::from_secs(5));
@@ -493,6 +493,10 @@ impl App {
                 if let Some(link) = magnet_for(&job.link) {
                     job.link = link;
                     job.plan = None;
+                    job.all_files = false;
+                    job.skip_listing = false;
+                    self.next_batch += 1;
+                    job.batch = self.next_batch;
                     job.status = "Choose files".into();
                 }
                 Ok(())
@@ -505,6 +509,8 @@ impl App {
                 {
                     self.jobs[i].begin_move()
                 } else if self.jobs[i].plan.is_none() && !self.jobs[i].all_files {
+                    self.next_batch += 1;
+                    self.jobs[i].batch = self.next_batch;
                     self.jobs[i].status = "Choose files".into();
                 } else {
                     if self.jobs[i].status == "Done" {

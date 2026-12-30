@@ -274,7 +274,7 @@ impl App {
                         }
                     })
                     .placeholder("Drop .torrent files or paste links, one per line")
-                    .height(58)
+                    .height(52)
                     .on_action(Msg::Edit),
                 row![
                     text("Save in").width(94),
@@ -287,36 +287,30 @@ impl App {
                 ]
                 .align_y(iced::Center),
                 row![
-                    row![
-                        text("Seed"),
-                        pick_list(&SEEDS[..], Some(self.seed), Msg::Seed)
-                    ]
-                    .spacing(8)
-                    .align_y(iced::Center),
+                    text("Seed").size(14),
+                    pick_list(&SEEDS[..], Some(self.seed), Msg::Seed)
+                        .text_size(14)
+                        .width(116),
                     space::horizontal(),
-                    row![
-                        button(text("Download all").size(15))
-                            .style(secondary)
-                            .padding([7, 10])
-                            .on_press_maybe(can_add.then_some(Msg::AddAll)),
-                        iced::widget::tooltip(
-                            button(text("Choose files").size(15))
-                                .style(primary)
-                                .padding([7, 10])
-                                .on_press_maybe(can_add.then_some(Msg::Add)),
-                            "Ctrl+Enter",
-                            iced::widget::tooltip::Position::Top
-                        )
-                        .style(panel)
-                    ]
-                    .spacing(8)
+                    button(text("Download all").size(14))
+                        .style(secondary)
+                        .padding([7, 8])
+                        .on_press_maybe(can_add.then_some(Msg::AddAll)),
+                    iced::widget::tooltip(
+                        button(text("Choose files").size(14))
+                            .style(primary)
+                            .padding([7, 8])
+                            .on_press_maybe(can_add.then_some(Msg::Add)),
+                        "Ctrl+Enter",
+                        iced::widget::tooltip::Position::Top
+                    )
+                    .style(panel)
                 ]
-                .spacing(8)
+                .spacing(6)
                 .align_y(iced::Center)
-                .wrap()
             ]
-            .spacing(10);
-            body = body.push(container(form).padding(12).style(panel));
+            .spacing(8);
+            body = body.push(container(form).padding(10).style(panel));
         } else {
             body = body.push(
                 row![
