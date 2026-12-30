@@ -114,7 +114,7 @@ impl Settings {
             checkbox(self.limited).label("Limit peer discovery").on_toggle(move|limited|Msg::Draft(Self{limited,..self})),
             text("Disables DHT and peer exchange. Local discovery is always off. Magnets without trackers may stall.").size(15),
             text("Peers and trackers can still see your IP address.").size(15),
-            text("Changing network settings reconnects active torrents.").size(14),
+            text("Speed limits apply live. Changing peer discovery reconnects transfers.").size(14),
             text(error).style(text::danger),
             row![button("Cancel").style(crate::view::secondary).on_press(Msg::Settings),space::horizontal(),button("Save settings").style(crate::view::primary).on_press(Msg::Apply(self))],
         ].spacing(15);

@@ -277,7 +277,8 @@ impl App {
             next.save(&queue.settings_path())
                 .map_err(|e| format!("Could not save settings: {e}"))?;
         }
-        let reconnect = self.settings.connection_changes(next);
+        let reconnect = self.settings.limited != next.limited;
+        let update_limits = self.settings.connection_changes(next);
         self.settings = next;
         self.draft = None;
         if reconnect {
@@ -290,6 +291,13 @@ impl App {
                 let running = job.run.take().is_some() && job.status == "Running";
                 if fetching || running {
                     job.status = "Queued".into();
+                }
+            }
+        } else if update_limits {
+            self.backend.limits(next).map_err(|e| e.to_string())?;
+            for job in &mut self.jobs {
+                if let Some(t) = &mut job.run {
+                    t.settings = next;
                 }
             }
         }
@@ -542,6 +550,10 @@ impl App {
                     }
                     if let Some(t) = &mut job.run {
                         let mut state = t.snapshot.lock().unwrap();
+                        if let Some(error) = state.limits_error.take() {
+                            job.detail = error;
+                            changed = true;
+                        }
                         if let Some((paused, error)) = state.control_error.take() {
                             t.paused = paused;
                             t.stopping = false;

@@ -148,7 +148,21 @@ fn staged_torrent_moves_before_seeding() {
         limited: true,
         ..Settings::default()
     };
+    let previous = app.jobs[0].run.as_ref().unwrap().snapshot.clone();
+    // Speed alone leaves the transfer in place. Discovery changes require a new daemon.
+    app.update(Msg::Apply(Settings {
+        limited: false,
+        ..limits
+    }));
+    assert!(std::sync::Arc::ptr_eq(
+        &previous,
+        &app.jobs[0].run.as_ref().unwrap().snapshot
+    ));
     app.update(Msg::Apply(limits));
+    assert!(!std::sync::Arc::ptr_eq(
+        &previous,
+        &app.jobs[0].run.as_ref().unwrap().snapshot
+    ));
     for _ in 0..150 {
         app.update(Msg::Tick);
         if app.jobs[0]

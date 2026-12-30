@@ -67,6 +67,7 @@ pub struct Snapshot {
     pub stats: Stats,
     pub outcome: Option<Outcome>,
     pub control_error: Option<(bool, String)>,
+    pub limits_error: Option<String>,
 }
 type Shared = Arc<Mutex<Snapshot>>;
 pub struct Transfer {
@@ -118,6 +119,7 @@ impl Visibility {
 
 enum Request {
     Visibility(Visibility),
+    Limits(Settings),
     Add {
         id: u64,
         link: String,
@@ -135,7 +137,23 @@ pub struct Backend {
     visibility: Visibility,
     next: u64,
 }
+fn bandwidth(settings: Settings) -> Value {
+    let (down, up) = settings.limits().unwrap_or_default();
+    json!({
+        "max-download-limit": (down * 1024).to_string(),
+        "max-upload-limit": (up * 1024).to_string(),
+        "bt-max-peers": if settings.mode == crate::settings::Mode::Lite { "12" } else { "55" }
+    })
+}
+
 impl Backend {
+    pub fn limits(&self, settings: Settings) -> io::Result<()> {
+        if let Some((tx, _)) = &self.worker {
+            tx.send(Request::Limits(settings))
+                .map_err(|_| io::Error::other("Backend stopped"))?;
+        }
+        Ok(())
+    }
     pub fn visibility(&mut self, visibility: Visibility) {
         if self.visibility != visibility {
             self.visibility = visibility;
@@ -164,7 +182,8 @@ impl Backend {
         settings: Settings,
         notify: Option<Notifier>,
     ) -> io::Result<Transfer> {
-        let mut options = json!({"dir":dir});
+        let mut options = bandwidth(settings);
+        options["dir"] = json!(dir);
         if seed == "Off" {
             options["seed-time"] = json!("0");
         } else {
@@ -173,13 +192,6 @@ impl Backend {
                 "Ratio 2" => "2",
                 _ => "1",
             });
-        }
-        if let Some((down, up)) = settings.limits() {
-            options["max-download-limit"] = json!(format!("{down}K"));
-            options["max-upload-limit"] = json!(format!("{up}K"));
-            if settings.mode == crate::settings::Mode::Lite {
-                options["bt-max-peers"] = json!("12");
-            }
         }
         if let Some(p) = files.filter(|p| !p.indices.is_empty()) {
             options["select-file"] = json!(p.indices);
@@ -346,7 +358,7 @@ fn poll(
     Ok(())
 }
 fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility: Visibility) {
-    let mut daemon = None;
+    let mut daemon: Option<Daemon> = None;
     let mut jobs = HashMap::<u64, Item>::new();
     let mut next = Instant::now();
     loop {
@@ -370,6 +382,22 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility
                 if mode == Visibility::Focused {
                     next = Instant::now();
                 }
+            }
+            Some(Request::Limits(settings)) => {
+                if let Some(d) = &daemon {
+                    let options = bandwidth(settings);
+                    for item in jobs.values() {
+                        if let Err(e) =
+                            d.call("changeOption", vec![json!(item.gid), options.clone()])
+                        {
+                            item.snapshot.lock().unwrap().limits_error = Some(format!(
+                                "Speed change failed. Stop and retry this transfer. {e}"
+                            ));
+                            wake(&mut notify);
+                        }
+                    }
+                }
+                next = Instant::now();
             }
             Some(Request::Reset) => {
                 jobs.clear();
@@ -472,6 +500,26 @@ fn rpc_respects_selected_files_and_pause() {
         "{files}"
     );
     assert!(files[2]["path"].as_str().unwrap().ends_with(".cache/3"));
+    for (mode, limit, peers) in [
+        (crate::settings::Mode::Lite, "262144", "12"),
+        (crate::settings::Mode::Medium, "1048576", "55"),
+        (crate::settings::Mode::Max, "0", "55"),
+    ] {
+        d.call(
+            "changeOption",
+            vec![
+                json!(gid),
+                bandwidth(Settings {
+                    mode,
+                    ..Settings::default()
+                }),
+            ],
+        )
+        .unwrap();
+        let updated = d.call("getOption", vec![json!(gid)]).unwrap();
+        assert_eq!(updated["max-download-limit"], limit);
+        assert_eq!(updated["bt-max-peers"], peers);
+    }
     d.call("forcePause", vec![json!(gid)]).unwrap();
     for _ in 0..50 {
         let state = d
