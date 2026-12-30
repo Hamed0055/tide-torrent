@@ -94,7 +94,15 @@ impl Job {
         }));
     }
     pub(crate) fn prepare(&mut self) -> std::io::Result<bool> {
-        if self.stage.is_some() || self.reseed {
+        if let Some(stage) = &self.stage {
+            if !stage.is_dir() {
+                return Err(std::io::Error::other(
+                    "Temporary folder missing. Reconnect the drive and retry.",
+                ));
+            }
+            return Ok(true);
+        }
+        if self.reseed {
             return Ok(true);
         }
         let Some(plan) = &self.plan else {

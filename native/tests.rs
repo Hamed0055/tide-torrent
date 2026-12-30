@@ -307,3 +307,49 @@ fn download_all_releases_picker_and_preserves_choice() {
     assert!(app.picker.is_none() && app.jobs[0].fetch.is_some());
     app.update(Msg::Stop(0));
 }
+
+#[test]
+#[ignore = "requires aria2c"]
+fn slow_lookups_have_a_limit_and_release_slots() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.restore(root.path().join("queue.json")).unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.settings.limited = true;
+    for n in 1..=METADATA_SLOTS + 1 {
+        app.append(&format!(
+            "magnet:?xt=urn:btih:{n:040x}&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce"
+        ));
+    }
+    app.add().unwrap();
+    app.update(Msg::Tick);
+    for _ in 0..=METADATA_SLOTS {
+        app.update(Msg::DownloadAll);
+    }
+    assert_eq!(
+        app.jobs.iter().filter(|j| j.fetch.is_some()).count(),
+        METADATA_SLOTS
+    );
+    assert_eq!(app.jobs.last().unwrap().status, "Queued");
+    app.update(Msg::Stop(0));
+    assert!(app.jobs.last().unwrap().fetch.is_some());
+}
+
+#[test]
+fn missing_working_directory_does_not_restart_at_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.append("https://example.org/archive.torrent");
+    app.add().unwrap();
+    let stage = root.path().join("disconnected");
+    let job = &mut app.jobs[0];
+    job.stage = Some(stage.clone());
+    job.status = "Queued".into();
+    app.update(Msg::Tick);
+    assert!(app.jobs[0].run.is_none());
+    assert_eq!(app.jobs[0].status, "File conflict");
+    assert!(!stage.exists());
+}

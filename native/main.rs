@@ -129,6 +129,8 @@ enum Msg {
     Magnet(usize),
     Remove(usize),
 }
+const METADATA_SLOTS: usize = 3;
+
 impl App {
     fn new() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
@@ -358,10 +360,16 @@ impl App {
             }
             Msg::DownloadAll => {
                 if let Some(p) = self.picker.take() {
+                    let available =
+                        self.jobs.iter().filter(|j| j.fetch.is_some()).count() < METADATA_SLOTS;
                     let job = &mut self.jobs[p.index];
                     job.all_files = true;
-                    job.fetch = Some(p);
-                    job.status = "Fetching metadata".into();
+                    if available {
+                        job.fetch = Some(p);
+                        job.status = "Fetching metadata".into();
+                    } else {
+                        job.status = "Queued".into();
+                    }
                     self.composing = !self.input.text().trim().is_empty();
                 }
                 Ok(())
@@ -451,7 +459,11 @@ impl App {
                 Ok(())
             }
             Msg::Retry(i) => {
-                if self.jobs[i].status == "Move failed" {
+                if matches!(
+                    self.jobs[i].status.as_str(),
+                    "Move failed" | "Move interrupted"
+                ) && self.jobs[i].stage.as_ref().is_some_and(|s| s.is_dir())
+                {
                     self.jobs[i].begin_move()
                 } else if self.jobs[i].plan.is_none() && !self.jobs[i].all_files {
                     self.jobs[i].status = "Choose files".into();
@@ -532,7 +544,9 @@ impl App {
                             }
                             engine::Outcome::Stopped => job.status = "Stopped".into(),
                             engine::Outcome::Failed(reason) => {
-                                job.status = "Failed".into();
+                                if job.status != "Paused" {
+                                    job.status = "Failed".into();
+                                }
                                 job.detail = reason;
                             }
                         }
@@ -583,16 +597,21 @@ impl App {
                 j.run.as_ref().is_some_and(|t| !t.paused && !j.stats.seed) || j.disk_task.is_some()
             })
             .count();
+        let mut fetching = self.jobs.iter().filter(|job| job.fetch.is_some()).count();
         for job in &mut self.jobs {
-            if active >= DOWNLOAD_SLOTS {
-                break;
-            }
             if job.status == "Queued" {
+                let metadata = job.all_files && job.plan.is_none();
+                if (metadata && fetching >= METADATA_SLOTS)
+                    || (!metadata && active >= DOWNLOAD_SLOTS)
+                {
+                    continue;
+                }
                 changed = true;
                 job.detail.clear();
-                if job.all_files && job.plan.is_none() {
+                if metadata {
                     match picker::Picker::new(0, &job.link, self.settings) {
                         Ok(fetch) => {
+                            fetching += 1;
                             job.fetch = Some(fetch);
                             job.status = "Fetching metadata".into();
                         }

@@ -52,11 +52,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs, io,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -103,7 +99,25 @@ impl Transfer {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Visibility {
+    #[default]
+    Focused,
+    Unfocused,
+    Tray,
+}
+impl Visibility {
+    fn interval(self, only_seeds: bool) -> Duration {
+        Duration::from_secs(match self {
+            Self::Focused => 1,
+            Self::Tray if only_seeds => 15,
+            Self::Unfocused | Self::Tray => 5,
+        })
+    }
+}
+
 enum Request {
+    Visibility(Visibility),
     Add {
         id: u64,
         link: String,
@@ -118,12 +132,17 @@ enum Request {
 #[derive(Default)]
 pub struct Backend {
     worker: Option<(mpsc::Sender<Request>, thread::JoinHandle<()>)>,
-    hidden: Arc<AtomicBool>,
+    visibility: Visibility,
     next: u64,
 }
 impl Backend {
-    pub fn hidden(&self, hidden: bool) {
-        self.hidden.store(hidden, Ordering::Relaxed);
+    pub fn visibility(&mut self, visibility: Visibility) {
+        if self.visibility != visibility {
+            self.visibility = visibility;
+            if let Some((tx, _)) = &self.worker {
+                let _ = tx.send(Request::Visibility(visibility));
+            }
+        }
     }
     pub fn reset(&self) {
         if let Some((tx, _)) = &self.worker {
@@ -180,10 +199,10 @@ impl Backend {
         }
         if self.worker.is_none() {
             let (tx, rx) = mpsc::channel();
-            let hidden = self.hidden.clone();
+            let visibility = self.visibility;
             let handle = thread::Builder::new()
                 .name("tide-rpc".into())
-                .spawn(move || run(rx, notify, hidden))?;
+                .spawn(move || run(rx, notify, visibility))?;
             self.worker = Some((tx, handle));
         }
         let tx = self.worker.as_ref().unwrap().0.clone();
@@ -217,6 +236,7 @@ struct Item {
     gid: String,
     snapshot: Shared,
     paused: bool,
+    seeding: bool,
 }
 fn add(d: &Daemon, link: &str, opts: Value) -> io::Result<String> {
     let result = if Path::new(link).is_absolute() {
@@ -298,6 +318,7 @@ fn poll(
         let mut state = item.snapshot.lock().unwrap();
         let was_seed = state.stats.seed;
         state.stats.read_rpc(v);
+        item.seeding = state.stats.seed;
         state.outcome = match v["status"].as_str() {
             Some("complete") => Some(Outcome::Complete),
             Some("removed") => Some(Outcome::Stopped),
@@ -323,7 +344,7 @@ fn poll(
     }
     Ok(())
 }
-fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, hidden: Arc<AtomicBool>) {
+fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility: Visibility) {
     let mut daemon = None;
     let mut jobs = HashMap::<u64, Item>::new();
     let mut next = Instant::now();
@@ -342,6 +363,13 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, hidden: Arc<At
         };
         match request {
             Some(Request::Quit) => break,
+            Some(Request::Visibility(mode)) => {
+                visibility = mode;
+                // A restored window must not wait for a long tray interval.
+                if mode == Visibility::Focused {
+                    next = Instant::now();
+                }
+            }
             Some(Request::Reset) => {
                 jobs.clear();
                 daemon = None;
@@ -370,6 +398,7 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, hidden: Arc<At
                                 gid,
                                 snapshot,
                                 paused: false,
+                                seeding: false,
                             },
                         );
                     }
@@ -403,8 +432,8 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, hidden: Arc<At
                     }
                     wake(&mut notify);
                 }
-                next = Instant::now()
-                    + Duration::from_secs(if hidden.load(Ordering::Relaxed) { 5 } else { 1 });
+                let only_seeds = jobs.values().all(|j| j.paused || j.seeding);
+                next = Instant::now() + visibility.interval(only_seeds);
             }
         }
         if jobs.is_empty() {

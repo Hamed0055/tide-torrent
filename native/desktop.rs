@@ -1,4 +1,4 @@
-use crate::{App, Msg};
+use crate::{App, Msg, engine::Visibility};
 use iced::keyboard::{Key, key::Named};
 use iced::widget::operation;
 fn show_form() -> Task<Event> {
@@ -53,7 +53,11 @@ impl Desktop {
             && app.picker.is_none()
             && app.error.is_empty()
             && std::env::args().skip(1).eq(["--background"]);
-        app.backend.hidden(hidden);
+        app.backend.visibility(if hidden {
+            Visibility::Tray
+        } else {
+            Visibility::Focused
+        });
         let (main, task) = if hidden {
             (window::Id::unique(), Task::none())
         } else {
@@ -145,8 +149,13 @@ impl Desktop {
                 return show_form();
             }
             Event::Focus(id, focus) => {
-                if id == self.main {
+                if id == self.main && !self.hidden {
                     self.focused = focus;
+                    self.app.backend.visibility(if focus {
+                        Visibility::Focused
+                    } else {
+                        Visibility::Unfocused
+                    });
                     if focus {
                         self.app.update(Msg::Tick)
                     }
@@ -154,7 +163,7 @@ impl Desktop {
             }
             Event::Input(Msg::Background) if self.app.can_hide && self.files.is_none() => {
                 self.hidden = true;
-                self.app.backend.hidden(true);
+                self.app.backend.visibility(Visibility::Tray);
                 self.focused = false;
                 return window::close(self.main);
             }
@@ -167,7 +176,7 @@ impl Desktop {
                     let (id, task) = open(Size::new(870., 570.));
                     self.main = id;
                     self.hidden = false;
-                    self.app.backend.hidden(false);
+                    self.app.backend.visibility(Visibility::Focused);
                     return task;
                 }
                 return Task::batch([
