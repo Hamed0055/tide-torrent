@@ -4,7 +4,7 @@ use crate::settings::Mode;
 fn batch_rejection_is_atomic() {
     let mut app = App::new();
     app.input = text_editor::Content::with_text("https://example.org/a\n--exec=bad");
-    assert!(app.add().is_err());
+    assert!(app.add(false).is_err());
     assert!(app.jobs.is_empty());
 }
 #[test]
@@ -19,7 +19,7 @@ fn torrent_inputs() {
     app.append("magnet:?xt=urn:btih:0123456789012345678901234567890123456789");
     app.append("magnet:?xt=urn:btih:0123456789012345678901234567890123456789&dn=other");
     app.append("https://example.org/a.torrent?x=1");
-    app.add().unwrap();
+    app.add(false).unwrap();
     assert_eq!(app.jobs.len(), 3);
     for invalid in [
         "https://example.org/video.mp4",
@@ -72,7 +72,7 @@ fn check_invalid(link: &str) {
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(50));
         app.update(Msg::Tick);
-        if app.picker.is_none() && app.jobs[0].run.is_none() {
+        if app.jobs[0].picker().is_none() && app.jobs[0].run.is_none() {
             break;
         }
     }
@@ -101,17 +101,20 @@ fn staged_torrent_moves_before_seeding() {
     app.temp = root.path().display().to_string();
     app.input = text_editor::Content::with_text(torrent.to_str().unwrap());
     app.seed = "Unlimited";
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.jobs[0].stage = Some(stage.clone());
     for _ in 0..50 {
         app.update(Msg::Tick);
-        if app.picker.as_ref().is_some_and(|p| !p.loading()) {
+        if app.jobs[0].picker().is_some_and(|p| !p.loading()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(app.jobs[0].run.is_none());
-    app.update(Msg::Download);
+    app.update(Msg::Files(
+        app.jobs[0].picker().unwrap().id,
+        picker::Action::Download,
+    ));
     assert!(app.jobs[0].plan.is_some());
     for _ in 0..150 {
         app.update(Msg::Tick);
@@ -208,15 +211,15 @@ fn duplicate_magnets_are_scoped_to_active_destination() {
     app.temp.clear();
     let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
     app.append(magnet);
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.jobs[0].status = "Paused".into();
     app.append("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=alias");
-    assert!(app.add().is_err());
+    assert!(app.add(false).is_err());
     app.dir = root.path().join("other").display().to_string();
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.jobs[1].status = "Done".into();
     app.append(magnet);
-    app.add().unwrap();
+    app.add(false).unwrap();
     assert_eq!(app.jobs.len(), 3);
 }
 
@@ -230,7 +233,7 @@ fn large_queue_view() {
     for i in 1..=100 {
         app.append(&format!("magnet:?xt=urn:btih:{i:040x}"));
     }
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.composing = false;
     for (i, j) in app.jobs.iter_mut().enumerate() {
         j.status = "Paused".into();
@@ -265,7 +268,7 @@ fn large_paused_queue_survives_streamed_checkpoint() {
     app.dir = root.path().display().to_string();
     app.temp.clear();
     app.append("https://example.org/archive.torrent");
-    app.add().unwrap();
+    app.add(false).unwrap();
     let job = &mut app.jobs[0];
     job.status = "Paused".into();
     job.plan = Some(picker::Plan {
@@ -303,13 +306,16 @@ fn download_all_releases_picker_and_preserves_choice() {
     app.temp.clear();
     let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce";
     app.append(magnet);
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.update(Msg::Tick);
-    assert!(app.picker.as_ref().unwrap().loading());
-    app.update(Msg::DownloadAll);
-    assert!(app.picker.is_none() && app.jobs[0].fetch.is_some());
+    assert!(app.jobs[0].picker().unwrap().loading());
+    app.update(Msg::Files(
+        app.jobs.iter().find_map(Job::picker).unwrap().id,
+        picker::Action::All,
+    ));
+    assert!(app.jobs[0].picker().is_none() && app.jobs[0].fetch.is_some());
     app.append(magnet);
-    assert!(app.add().is_err());
+    assert!(app.add(false).is_err());
     app.update(Msg::Stop(0));
     assert!(app.jobs[0].fetch.is_none());
     drop(app);
@@ -318,7 +324,7 @@ fn download_all_releases_picker_and_preserves_choice() {
     assert_eq!(app.jobs[0].status, "Stopped");
     assert!(app.jobs[0].all_files);
     app.update(Msg::Retry(0));
-    assert!(app.picker.is_none() && app.jobs[0].fetch.is_some());
+    assert!(app.jobs[0].picker().is_none() && app.jobs[0].fetch.is_some());
     app.update(Msg::Stop(0));
 }
 
@@ -336,10 +342,13 @@ fn slow_lookups_have_a_limit_and_release_slots() {
             "magnet:?xt=urn:btih:{n:040x}&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce"
         ));
     }
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.update(Msg::Tick);
     for _ in 0..=METADATA_SLOTS {
-        app.update(Msg::DownloadAll);
+        app.update(Msg::Files(
+            app.jobs.iter().find_map(Job::picker).unwrap().id,
+            picker::Action::All,
+        ));
     }
     assert_eq!(
         app.jobs.iter().filter(|j| j.fetch.is_some()).count(),
@@ -357,7 +366,7 @@ fn missing_working_directory_does_not_restart_at_destination() {
     app.dir = root.path().display().to_string();
     app.temp.clear();
     app.append("https://example.org/archive.torrent");
-    app.add().unwrap();
+    app.add(false).unwrap();
     let stage = root.path().join("disconnected");
     let job = &mut app.jobs[0];
     job.stage = Some(stage.clone());
@@ -378,7 +387,7 @@ fn bulk_actions_match_names_and_status_across_pages() {
         app.append(&format!("https://example.org/Archive-{i}.torrent"));
     }
     app.append("https://example.org/other.torrent");
-    app.add().unwrap();
+    app.add(false).unwrap();
     for j in &mut app.jobs {
         j.status = "Queued".into();
     }
@@ -413,7 +422,7 @@ fn view_changes_leave_queue_on_disk_untouched() {
     app.dir = root.path().display().to_string();
     app.temp.clear();
     app.append("https://example.org/item.torrent");
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.jobs[0].status = "Paused".into();
     app.checkpoint();
     app.update(Msg::Details(0));
@@ -434,10 +443,37 @@ fn search_uses_the_full_decoded_name_but_not_tracker_parameters() {
     app.dir = root.path().display().to_string();
     app.temp.clear();
     app.append(&format!("magnet:?dn=Linux+%2B+Docs+{}-edition&xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=private-tracker", "x".repeat(120)));
-    app.add().unwrap();
+    app.add(false).unwrap();
     let job = &app.jobs[0];
     assert!(job.label().starts_with("Linux + Docs "));
     assert!(job.label().ends_with("..."));
     assert!(app.list.matches(job, "edition"));
     assert!(!app.list.matches(job, "private-tracker"));
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn direct_download_all_verifies_existing_data_without_a_window() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.restore(root.path().join("queue.json")).unwrap();
+    app.dir = root.path().to_string_lossy().into_owned();
+    app.temp.clear();
+    app.seed = "Off";
+    let torrent = root.path().join("sample.torrent");
+    std::fs::write(&torrent,b"d8:announce26:http://127.0.0.1:1/tracker4:infod6:lengthi3e4:name6:sample12:piece lengthi16384e6:pieces20:\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9d7:privatei1eee").unwrap();
+    std::fs::write(root.path().join("sample"), b"abc").unwrap();
+    app.append(torrent.to_str().unwrap());
+    app.update(Msg::AddAll);
+    assert!(app.jobs[0].all_files && app.input.text().trim().is_empty());
+    for _ in 0..100 {
+        assert!(app.jobs[0].picker().is_none());
+        if app.jobs[0].status == "Already downloaded" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        app.update(Msg::Tick);
+    }
+    assert_eq!(app.jobs[0].status, "Already downloaded");
+    assert_eq!(std::fs::read(root.path().join("sample")).unwrap(), b"abc");
 }

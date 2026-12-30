@@ -146,7 +146,7 @@ impl App {
             ]
             .spacing(8)
             .align_y(iced::Center);
-            if j.fetch.is_some() || j.status == "Queued" {
+            if matches!(j.status.as_str(), "Fetching metadata" | "Queued") {
                 controls = controls
                     .push(button("Pause").style(primary).on_press(Msg::Pause(i)))
                     .push(button("Stop").style(secondary).on_press(Msg::Stop(i)));
@@ -172,7 +172,13 @@ impl App {
                     .push(button("Resume").style(primary).on_press(Msg::Pause(i)))
                     .push(button("Stop").style(secondary).on_press(Msg::Stop(i)));
             } else if j.status == "Choose files" {
-                if !self.picker.as_ref().is_some_and(|p| p.index == i) {
+                if j.picker().is_some() {
+                    controls = controls.push(
+                        button("Show files")
+                            .style(primary)
+                            .on_press(Msg::ShowFiles(j.batch)),
+                    );
+                } else {
                     controls = controls.push(remove());
                 }
             } else if j.disk_task.is_none() {
@@ -240,6 +246,7 @@ impl App {
         }
         let mut body = column![].spacing(12).padding([4, 12]);
         if self.composing {
+            let can_add = self.input.lines().any(|l| !l.text.trim().is_empty());
             let form = column![
                 row![
                     heading("Add torrents", 18),
@@ -276,26 +283,33 @@ impl App {
                 ]
                 .align_y(iced::Center),
                 row![
-                    text("Seed").width(94),
-                    pick_list(&SEEDS[..], Some(self.seed), Msg::Seed),
+                    row![
+                        text("Seed"),
+                        pick_list(&SEEDS[..], Some(self.seed), Msg::Seed)
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Center),
                     space::horizontal(),
-                    iced::widget::tooltip(
-                        button("Choose files")
-                            .style(primary)
-                            .padding([7, 14])
-                            .on_press_maybe(
-                                self.input
-                                    .lines()
-                                    .any(|l| !l.text.trim().is_empty())
-                                    .then_some(Msg::Add)
-                            ),
-                        "Ctrl+Enter",
-                        iced::widget::tooltip::Position::Top
-                    )
-                    .style(panel)
-                    .gap(4)
+                    row![
+                        button(text("Download all").size(15))
+                            .style(secondary)
+                            .padding([7, 10])
+                            .on_press_maybe(can_add.then_some(Msg::AddAll)),
+                        iced::widget::tooltip(
+                            button(text("Choose files").size(15))
+                                .style(primary)
+                                .padding([7, 10])
+                                .on_press_maybe(can_add.then_some(Msg::Add)),
+                            "Ctrl+Enter",
+                            iced::widget::tooltip::Position::Top
+                        )
+                        .style(panel)
+                    ]
+                    .spacing(8)
                 ]
+                .spacing(8)
                 .align_y(iced::Center)
+                .wrap()
             ]
             .spacing(10);
             body = body.push(container(form).padding(12).style(panel));
@@ -360,7 +374,8 @@ impl App {
         }
         body = body.push(header);
         if self.jobs.is_empty() {
-            body = body.push(text("No transfers yet. Choose files to start a download.").size(15));
+            body = body
+                .push(text("No transfers yet. Paste a link or drop a torrent to start.").size(15));
         } else {
             let mut search = row![
                 text_input("Search torrents  [Ctrl+F]", &self.list.query)
@@ -416,7 +431,8 @@ impl App {
             .gap(4),
             iced::widget::tooltip(
                 button("Background").style(secondary).on_press_maybe(
-                    (self.can_hide && self.picker.is_none()).then_some(Msg::Background)
+                    (self.can_hide && self.jobs.iter().all(|j| j.picker().is_none()))
+                        .then_some(Msg::Background)
                 ),
                 "Keep transfers running in the system tray",
                 iced::widget::tooltip::Position::Bottom

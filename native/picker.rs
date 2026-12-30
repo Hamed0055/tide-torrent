@@ -1,14 +1,14 @@
-use crate::{Msg, stats::size};
+mod loader;
+use crate::stats::size;
 use iced::{
     Element, Fill,
     widget::{button, checkbox, column, container, row, scrollable, space, text, text_input},
 };
 use std::{
-    fs, io,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    io,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
 };
-use tempfile::TempDir;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
@@ -33,6 +33,10 @@ pub enum Action {
     Largest(bool),
     Page(usize),
     OnlyMatches,
+    Toggle(Option<usize>, bool),
+    Cancel,
+    Download,
+    All,
 }
 
 pub struct Picker {
@@ -41,140 +45,80 @@ pub struct Picker {
     page: usize,
     // Indices into entries, which always retains the torrent's file order.
     visible: Vec<usize>,
-    pub index: usize,
-    scratch: TempDir,
-    child: Option<Child>,
-    metadata: Option<PathBuf>,
+    pub id: usize,
+    pub error: String,
+    loader: Option<loader::Loader>,
+    metadata: Option<tempfile::TempPath>,
     entries: Vec<Entry>,
+    selected: usize,
+    selected_bytes: u64,
+    visible_checked: usize,
 }
 
-impl Drop for Picker {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-fn aria() -> Command {
-    let mut cmd = Command::new("aria2c");
-    cmd.env("LC_ALL", "C")
-        .args(["--no-conf", "--enable-color=false"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    cmd
-}
 impl Picker {
-    fn empty(index: usize) -> io::Result<Self> {
-        Ok(Self {
-            index,
-            scratch: tempfile::tempdir()?,
-            child: None,
+    pub fn empty() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            error: String::new(),
+            loader: None,
             metadata: None,
             entries: vec![],
             query: String::new(),
             largest: false,
             page: 0,
             visible: vec![],
-        })
-    }
-    pub fn new(index: usize, link: &str, settings: crate::settings::Settings) -> io::Result<Self> {
-        let mut picker = Self::empty(index)?;
-        if Path::new(link).is_absolute() {
-            let copy = picker.scratch.path().join("input.torrent");
-            fs::copy(link, &copy)?;
-            picker.inspect(copy)?;
-        } else {
-            let mut cmd = aria();
-            settings.configure(&mut cmd);
-            if link.starts_with("magnet:") {
-                cmd.args(["--bt-metadata-only=true", "--bt-save-metadata=true"]);
-            } else {
-                cmd.args([
-                    "--follow-torrent=false",
-                    "--follow-metalink=false",
-                    "--out=input.torrent",
-                    "--max-tries=2",
-                ]);
-            }
-            picker.child = Some(
-                cmd.current_dir(picker.scratch.path())
-                    .arg("--")
-                    .arg(link)
-                    .stdout(Stdio::null())
-                    .spawn()?,
-            );
+            selected: 0,
+            selected_bytes: 0,
+            visible_checked: 0,
         }
-        Ok(picker)
     }
-    fn inspect(&mut self, path: PathBuf) -> io::Result<()> {
-        let out = fs::File::create(self.scratch.path().join("listing"))?;
-        self.child = Some(
-            aria()
-                .args(["--show-files", "--"])
-                .arg(&path)
-                .stdout(out)
-                .spawn()?,
-        );
-        self.metadata = Some(path);
-        Ok(())
+    pub fn waiting(&self) -> bool {
+        self.loader.is_none() && self.loading()
     }
     pub fn loading(&self) -> bool {
-        self.child.is_some()
+        self.metadata.is_none()
     }
-    // The all-files path keeps the existing peer connection but never waits
-    // for --show-files. With metadata in hand, Drop stops any listing child.
-    pub fn poll_all(&mut self, folder: &Path) -> io::Result<Option<Plan>> {
-        if self.metadata.is_none() {
-            if !self.finished()? {
-                return Ok(None);
-            }
-            self.metadata = Some(self.received()?);
+    pub fn start(
+        &mut self,
+        link: String,
+        folder: PathBuf,
+        settings: crate::Settings,
+        notify: Option<crate::Notifier>,
+        skip: bool,
+    ) -> io::Result<()> {
+        self.loader = Some(loader::Loader::start(link, folder, settings, notify, skip)?);
+        Ok(())
+    }
+    pub fn skip(&self) {
+        if let Some(loader) = &self.loader {
+            loader.skip();
         }
-        Ok(Some(Plan {
-            metadata: self.cache(folder)?,
-            files: vec![],
-            indices: String::new(),
-            skipped: vec![],
-        }))
-    }
-    fn finished(&mut self) -> io::Result<bool> {
-        let Some(child) = &mut self.child else {
-            return Ok(false);
-        };
-        let Some(status) = child.try_wait()? else {
-            return Ok(false);
-        };
-        self.child = None;
-        if !status.success() {
-            return Err(io::Error::other(if self.metadata.is_some() {
-                "Invalid torrent"
-            } else {
-                "Could not fetch torrent metadata. Check the link and retry."
-            }));
-        }
-        Ok(true)
-    }
-    fn received(&self) -> io::Result<PathBuf> {
-        fs::read_dir(self.scratch.path())?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|x| x == "torrent"))
-            .ok_or_else(|| io::Error::other("No torrent metadata received"))
     }
     pub fn poll(&mut self) -> io::Result<()> {
-        if !self.finished()? {
-            return Ok(());
+        if let Some(loader) = &self.loader
+            && let Some(loaded) = loader.poll()?
+        {
+            self.metadata = Some(loaded.metadata);
+            self.loader = None;
+            self.entries = loaded.entries;
+            self.rebuild();
         }
-        if self.metadata.is_none() {
-            return self.inspect(self.received()?);
-        }
-        let data = fs::read(self.scratch.path().join("listing"))?;
-        self.entries = parse(&String::from_utf8_lossy(&data))
-            .ok_or_else(|| io::Error::other("Invalid torrent"))?;
-        self.rebuild();
         Ok(())
+    }
+    fn recount(&mut self) {
+        (self.selected, self.selected_bytes) = self
+            .entries
+            .iter()
+            .filter(|e| e.checked)
+            .fold((0, 0u64), |(n, bytes), e| {
+                (n + 1, bytes.saturating_add(e.bytes))
+            });
+        self.visible_checked = self
+            .visible
+            .iter()
+            .filter(|&&i| self.entries[i].checked)
+            .count();
     }
     fn rebuild(&mut self) {
         self.page = 0;
@@ -190,9 +134,13 @@ impl Picker {
             self.visible
                 .sort_by_key(|&i| std::cmp::Reverse(self.entries[i].bytes));
         }
+        self.recount();
     }
     pub fn change(&mut self, action: Action) {
+        self.error.clear();
         match action {
+            Action::Toggle(item, checked) => return self.toggle(item, checked),
+            Action::Cancel | Action::Download | Action::All => return,
             Action::Search(query) => self.query = query,
             Action::Largest(enabled) => self.largest = enabled,
             Action::Page(page) => {
@@ -221,44 +169,42 @@ impl Picker {
                 self.entries[i].checked = checked;
             }
         }
+        self.recount();
     }
-    pub fn confirm(&self, folder: &Path) -> io::Result<Plan> {
-        if self.loading() {
-            return Err(io::Error::other("Still fetching metadata"));
-        }
-        let indices = ranges(&self.entries);
-        if indices.is_empty() {
+    pub fn confirm(&mut self, all: bool) -> io::Result<Plan> {
+        if !all && self.selected == 0 {
             return Err(io::Error::other("Select at least one file"));
         }
-        let metadata = self.cache(folder)?;
+        let path = self
+            .metadata
+            .take()
+            .ok_or_else(|| io::Error::other("Still fetching metadata"))?;
+        let metadata = path.keep().map_err(|e| {
+            self.metadata = Some(e.path);
+            e.error
+        })?;
+        let indices = if all {
+            String::new()
+        } else {
+            ranges(&self.entries)
+        };
         let skipped = self
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| (!e.checked).then_some(i + 1))
+            .filter_map(|(i, e)| (!all && !e.checked).then_some(i + 1))
             .collect();
         Ok(Plan {
-            files: self
-                .entries
-                .iter()
-                .map(|e| (e.path.clone(), e.bytes))
+            files: std::mem::take(&mut self.entries)
+                .into_iter()
+                .map(|e| (e.path, e.bytes))
                 .collect(),
             metadata,
             indices,
             skipped,
         })
     }
-    fn cache(&self, folder: &Path) -> io::Result<PathBuf> {
-        let source = self.metadata.as_ref().unwrap();
-        fs::create_dir_all(folder)?;
-        let mut dest = tempfile::Builder::new()
-            .suffix(".torrent")
-            .tempfile_in(folder)?;
-        io::copy(&mut fs::File::open(source)?, &mut dest)?;
-        let (_, metadata) = dest.keep()?;
-        Ok(metadata)
-    }
-    pub fn view<'a>(&'a self, name: String, error: &'a str) -> Element<'a, Msg> {
+    pub fn view(&self, name: String) -> Element<'_, Action> {
         let mut body = column![
             crate::view::heading("Choose files", 22),
             text(name)
@@ -270,7 +216,7 @@ impl Picker {
         let mut actions = row![
             button("Cancel")
                 .style(crate::view::secondary)
-                .on_press(Msg::CancelFiles),
+                .on_press(Action::Cancel),
             space::horizontal()
         ]
         .spacing(10);
@@ -278,31 +224,21 @@ impl Picker {
             actions = actions.push(
                 button("Download all")
                     .style(crate::view::primary)
-                    .on_press(Msg::DownloadAll),
+                    .on_press(Action::All),
             );
             body = body
-                .push(text("Fetching torrent metadata...")).push(text("Download all skips file selection. Tide will wait for metadata in the background.").size(14))
+                .push(text(if self.waiting() {"Waiting for a metadata slot..."} else {"Fetching torrent metadata..."})).push(text("Download all skips file selection. Tide will wait for metadata in the background.").size(14))
                 .push(space::vertical());
         } else {
             use crate::view::{panel, primary, secondary};
             let filtered = !self.query.trim().is_empty();
-            let (count, bytes) = self
-                .entries
-                .iter()
-                .filter(|e| e.checked)
-                .fold((0, 0u64), |(n, bytes), e| {
-                    (n + 1, bytes.saturating_add(e.bytes))
-                });
-            let checked = self
-                .visible
-                .iter()
-                .filter(|&&i| self.entries[i].checked)
-                .count();
+            let (count, bytes, checked) =
+                (self.selected, self.selected_bytes, self.visible_checked);
             let mut search = row![
                 text_input("Find files or folders", &self.query)
-                    .id("file-search")
+                    .id(format!("file-search-{}", self.id))
                     .size(15)
-                    .on_input(|s| Msg::Files(Action::Search(s)))
+                    .on_input(Action::Search)
             ]
             .spacing(8)
             .align_y(iced::Center);
@@ -310,14 +246,14 @@ impl Picker {
                 search = search.push(
                     button(text("Reset").size(14))
                         .style(secondary)
-                        .on_press(Msg::Files(Action::Search(String::new()))),
+                        .on_press(Action::Search(String::new())),
                 );
             }
             search = search.push(
                 checkbox(self.largest)
                     .label("Largest first")
                     .text_size(14)
-                    .on_toggle(|v| Msg::Files(Action::Largest(v))),
+                    .on_toggle(Action::Largest),
             );
             let mut tools = row![
                 button(
@@ -330,11 +266,11 @@ impl Picker {
                 )
                 .style(secondary)
                 .on_press_maybe(
-                    (checked < self.visible.len()).then_some(Msg::SelectFile(None, true))
+                    (checked < self.visible.len()).then_some(Action::Toggle(None, true))
                 ),
                 button(text(if filtered { "Clear matches" } else { "Clear" }).size(14))
                     .style(secondary)
-                    .on_press_maybe((checked > 0).then_some(Msg::SelectFile(None, false)))
+                    .on_press_maybe((checked > 0).then_some(Action::Toggle(None, false)))
             ]
             .spacing(6)
             .align_y(iced::Center);
@@ -342,9 +278,7 @@ impl Picker {
                 tools = tools.push(
                     button(text("Only matches").size(14))
                         .style(secondary)
-                        .on_press_maybe(
-                            (!self.visible.is_empty()).then_some(Msg::Files(Action::OnlyMatches)),
-                        ),
+                        .on_press_maybe((!self.visible.is_empty()).then_some(Action::OnlyMatches)),
                 );
             }
             body = body.push(search).push(tools.wrap());
@@ -359,7 +293,7 @@ impl Picker {
                             .text_shaping(text::Shaping::Advanced)
                             .text_wrapping(text::Wrapping::WordOrGlyph)
                             .width(Fill)
-                            .on_toggle(move |v| Msg::SelectFile(Some(i), v)),
+                            .on_toggle(move |v| Action::Toggle(Some(i), v)),
                         text(size(e.bytes)).size(14)
                     ]
                     .spacing(10),
@@ -371,7 +305,7 @@ impl Picker {
             body = body.push(
                 container(
                     scrollable(list.padding([8, 14]).width(Fill))
-                        .id("file-list")
+                        .id(format!("file-list-{}", self.id))
                         .height(Fill),
                 )
                 .style(panel),
@@ -382,19 +316,14 @@ impl Picker {
                     row![
                         button(text("Previous").size(14))
                             .style(secondary)
-                            .on_press_maybe(
-                                self.page
-                                    .checked_sub(1)
-                                    .map(|p| Msg::Files(Action::Page(p)))
-                            ),
+                            .on_press_maybe(self.page.checked_sub(1).map(Action::Page)),
                         space::horizontal(),
                         text(format!("Page {} of {pages}", self.page + 1)).size(14),
                         space::horizontal(),
                         button(text("Next").size(14))
                             .style(secondary)
                             .on_press_maybe(
-                                (self.page + 1 < pages)
-                                    .then_some(Msg::Files(Action::Page(self.page + 1)))
+                                (self.page + 1 < pages).then_some(Action::Page(self.page + 1))
                             )
                     ]
                     .align_y(iced::Center),
@@ -413,11 +342,11 @@ impl Picker {
                 .push(
                     button("Download")
                         .style(primary)
-                        .on_press_maybe((count > 0).then_some(Msg::Download)),
+                        .on_press_maybe((count > 0).then_some(Action::Download)),
                 );
         }
-        if !error.is_empty() {
-            body = body.push(text(error).style(text::danger));
+        if !self.error.is_empty() {
+            body = body.push(text(&self.error).style(text::danger));
         }
         container(body.push(actions.align_y(iced::Center)))
             .padding(12)
@@ -481,6 +410,7 @@ fn ranges(entries: &[Entry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn parse_and_select() {
         let data = "Files:\nidx|path/length\n===+=====\n  1|./top/a file\n   |1KiB (1,024)\n---+-----\n  2|./top/sub/b\n   |2B (2)\n---+-----\n  3|./top/c\n   |3B (3)\n---+-----\n";
@@ -497,8 +427,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("input.torrent");
         fs::write(&file, b"test fixture").unwrap();
-        let mut p = Picker::empty(0).unwrap();
-        p.metadata = Some(file);
+        let mut p = Picker::empty();
+        p.metadata = Some(tempfile::TempPath::try_from_path(file).unwrap());
         p.entries = (1..=3)
             .map(|i| Entry {
                 path: i.to_string(),
@@ -508,9 +438,9 @@ mod tests {
             .collect();
         p.rebuild();
         p.toggle(None, false);
-        assert!(p.confirm(root.path()).is_err());
+        assert!(p.confirm(false).is_err());
         p.toggle(Some(1), true);
-        let plan = p.confirm(root.path()).unwrap();
+        let plan = p.confirm(false).unwrap();
         let restored: Plan = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
         assert_eq!(restored.indices, "2");
         assert_eq!(restored.skipped, [1, 3]);
@@ -519,7 +449,7 @@ mod tests {
 
     #[test]
     fn sorting_and_filtered_actions_keep_original_file_numbers() {
-        let mut p = Picker::empty(0).unwrap();
+        let mut p = Picker::empty();
         p.entries = (1..=205)
             .map(|i| Entry {
                 path: format!("Bundle/part-{i}.{}", if i % 2 == 0 { "zip" } else { "txt" }),

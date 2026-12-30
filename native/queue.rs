@@ -222,7 +222,7 @@ fn history_and_lock() {
     app.input = text_editor::Content::with_text(
         "https://example.org/a.torrent\nhttps://example.org/b.torrent\nhttps://example.org/c.torrent",
     );
-    app.add().unwrap();
+    app.add(false).unwrap();
     for (j, status) in app.jobs.iter_mut().zip(["Done", "Stopped", "Paused"]) {
         j.status = status.into()
     }
@@ -247,7 +247,7 @@ fn damaged_queue_recovers_without_starting_old_transfers() {
     app.dir = root.path().display().to_string();
     app.temp.clear();
     app.append("https://example.org/file.torrent");
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.jobs[0].status = "Running".into();
     app.checkpoint();
     app.jobs.clear();
@@ -288,7 +288,7 @@ fn background_writer_flushes_latest_snapshot_before_unlock() {
     app.dir = root.path().display().to_string();
     app.temp.clear();
     app.append("https://example.org/pending.torrent");
-    app.add().unwrap();
+    app.add(false).unwrap();
     app.jobs[0].status = "Paused".into();
     for n in 0..50 {
         app.jobs[0].detail = format!("State {n}");

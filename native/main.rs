@@ -72,7 +72,7 @@ struct App {
     settings: Settings,
     draft: Option<Settings>,
     logo: iced::widget::image::Handle,
-    picker: Option<picker::Picker>,
+    next_batch: usize,
     queue: Option<queue::Queue>,
     input: text_editor::Content,
     dir: String,
@@ -92,6 +92,10 @@ struct Job {
     all_files: bool,
     #[serde(skip)]
     fetch: Option<picker::Picker>,
+    #[serde(skip)]
+    batch: usize,
+    #[serde(skip)]
+    skip_listing: bool,
     link: String,
     dir: String,
     temp: String,
@@ -120,11 +124,9 @@ enum Msg {
     Open(String),
     Seed(&'static str),
     Add,
-    SelectFile(Option<usize>, bool),
-    Files(picker::Action),
-    CancelFiles,
-    Download,
-    DownloadAll,
+    AddAll,
+    Files(usize, picker::Action),
+    ShowFiles(usize),
     RetryAll(usize),
     QueueError(String),
     Tick,
@@ -172,26 +174,26 @@ impl App {
             jobs: vec![],
             list: list::List::default(),
             queue: None,
-            picker: None,
+            next_batch: 0,
             error: String::new(),
         }
     }
     fn refresh_interval(&self, focused: bool, hidden: bool) -> Option<Duration> {
-        if self.picker.as_ref().is_some_and(picker::Picker::loading)
-            || self.jobs.iter().any(|j| {
-                j.disk_task.is_some() || j.run.as_ref().is_some_and(|t| t.stopping || t.drained())
-            })
-        {
+        if self.jobs.iter().any(|j| {
+            j.disk_task.is_some() || j.run.as_ref().is_some_and(|t| t.stopping || t.drained())
+        }) {
             return Some(Duration::from_millis(500));
         }
-        if self.jobs.iter().any(|job| job.fetch.is_some()) {
-            return Some(Duration::from_secs(if hidden { 3 } else { 1 }));
+        // Workers wake us directly. Keep a slow fallback if the event channel was full.
+        if self.jobs.iter().any(Job::fetching) && !focused {
+            return Some(Duration::from_secs(5));
         }
         if hidden
-            || !self
-                .jobs
-                .iter()
-                .any(|j| j.run.as_ref().is_some_and(|t| !t.paused))
+            || !self.jobs.iter().any(Job::fetching)
+                && !self
+                    .jobs
+                    .iter()
+                    .any(|j| j.run.as_ref().is_some_and(|t| !t.paused))
         {
             return None;
         }
@@ -226,7 +228,8 @@ impl App {
             link
         ));
     }
-    fn add(&mut self) -> Result<(), String> {
+    fn add(&mut self, all: bool) -> Result<(), String> {
+        self.next_batch += 1;
         let mut batch = vec![];
         let input = self.input.text();
         let mut seen: HashSet<_> = self
@@ -257,9 +260,11 @@ impl App {
                 disk_task: None,
                 stats: stats::Stats::default(),
                 reseed: false,
-                status: "Choose files".into(),
+                status: if all { "Queued" } else { "Choose files" }.into(),
                 plan: None,
-                all_files: false,
+                all_files: all,
+                batch: self.next_batch,
+                skip_listing: false,
                 fetch: None,
                 detail: String::new(),
             });
@@ -271,6 +276,7 @@ impl App {
         self.list = list::List::default();
         self.jobs.extend(batch);
         self.input = text_editor::Content::new();
+        self.composing = !all;
         Ok(())
     }
     fn apply(&mut self, next: Settings) -> Result<(), String> {
@@ -283,11 +289,14 @@ impl App {
         self.settings = next;
         self.draft = None;
         if reconnect {
-            if self.picker.as_ref().is_some_and(picker::Picker::loading) {
-                self.picker = None;
-            }
             self.backend.reset();
             for job in &mut self.jobs {
+                if job.status == "Choose files" {
+                    if job.fetching() {
+                        job.fetch = None;
+                    }
+                    continue;
+                }
                 let fetching = job.fetch.take().is_some();
                 let running = job.run.take().is_some() && job.status == "Running";
                 if fetching || running {
@@ -314,7 +323,7 @@ impl App {
                 self.error = format!("Queue save failed: {error}");
                 return;
             }
-            Msg::Background => return,
+            Msg::Background | Msg::ShowFiles(_) => return,
             Msg::Compose(show) => {
                 self.composing = show;
                 return;
@@ -356,7 +365,7 @@ impl App {
                 self.seed = s;
                 return;
             }
-            Msg::Add => self.add().and_then(|_| {
+            Msg::Add | Msg::AddAll => self.add(matches!(msg, Msg::AddAll)).and_then(|_| {
                 if !cfg!(test)
                     && let Some(file) = storage::config()
                 {
@@ -365,21 +374,53 @@ impl App {
                 }
                 Ok(())
             }),
-            Msg::Files(action) => {
-                if let Some(p) = &mut self.picker {
-                    p.change(action);
+            Msg::Files(id, ref action) => {
+                use picker::Action;
+                let Some(i) = self
+                    .jobs
+                    .iter()
+                    .position(|j| j.picker().is_some_and(|p| p.id == id))
+                else {
+                    return;
+                };
+                let job = &mut self.jobs[i];
+                let p = job.fetch.as_mut().unwrap();
+                match action {
+                    Action::Cancel => {
+                        self.jobs.remove(i);
+                    }
+                    Action::All if p.loading() => {
+                        job.all_files = true;
+                        job.skip_listing = true;
+                        if p.waiting() {
+                            job.fetch = None;
+                            job.status = "Queued".into();
+                        } else {
+                            p.skip();
+                            job.status = "Fetching metadata".into();
+                        }
+                    }
+                    Action::Download | Action::All => {
+                        match p.confirm(matches!(action, Action::All)) {
+                            Ok(plan) => {
+                                job.all_files = matches!(action, Action::All);
+                                job.plan = Some(plan);
+                                job.status = "Queued".into();
+                                job.fetch = None;
+                            }
+                            Err(e) => {
+                                p.error = e.to_string();
+                                return;
+                            }
+                        }
+                    }
+                    other => {
+                        p.change(other.clone());
+                        return;
+                    }
                 }
-                return;
-            }
-            Msg::SelectFile(item, checked) => {
-                if let Some(p) = &mut self.picker {
-                    p.toggle(item, checked)
-                }
-                return;
-            }
-            Msg::CancelFiles => {
-                if let Some(p) = self.picker.take() {
-                    self.jobs.remove(p.index);
+                if !matches!(action, Action::Cancel) && self.input.text().trim().is_empty() {
+                    self.composing = false;
                 }
                 Ok(())
             }
@@ -387,41 +428,8 @@ impl App {
                 let job = &mut self.jobs[i];
                 if job.status == "Metadata failed" {
                     job.all_files = true;
+                    job.skip_listing = true;
                     job.status = "Queued".into();
-                }
-                Ok(())
-            }
-            Msg::DownloadAll => {
-                if let Some(p) = self.picker.take() {
-                    let available =
-                        self.jobs.iter().filter(|j| j.fetch.is_some()).count() < METADATA_SLOTS;
-                    let job = &mut self.jobs[p.index];
-                    job.all_files = true;
-                    if available {
-                        job.fetch = Some(p);
-                        job.status = "Fetching metadata".into();
-                    } else {
-                        job.status = "Queued".into();
-                    }
-                    self.composing = !self.input.text().trim().is_empty();
-                }
-                Ok(())
-            }
-            Msg::Download => {
-                if let (Some(p), Some(queue)) = (&self.picker, &self.queue) {
-                    match p.confirm(&queue.metadata_dir()) {
-                        Ok(plan) => {
-                            let job = &mut self.jobs[p.index];
-                            job.plan = Some(plan);
-                            self.composing = !self.input.text().trim().is_empty();
-                            job.status = "Queued".into();
-                            self.picker = None;
-                        }
-                        Err(e) => {
-                            self.error = e.to_string();
-                            return;
-                        }
-                    }
                 }
                 Ok(())
             }
@@ -476,14 +484,6 @@ impl App {
             }
             Msg::Remove(i) => {
                 if self.jobs[i].run.is_none() && self.jobs[i].disk_task.is_none() {
-                    if let Some(p) = &mut self.picker {
-                        if i == p.index {
-                            return;
-                        }
-                        if i < p.index {
-                            p.index -= 1;
-                        }
-                    }
                     self.jobs.remove(i);
                 }
                 Ok(())
@@ -515,32 +515,18 @@ impl App {
                 Ok(())
             }
             Msg::Tick => {
-                if let Some(p) = &mut self.picker
-                    && let Err(e) = p.poll()
-                {
-                    let job = &mut self.jobs[p.index];
-                    job.detail = e.to_string();
-                    job.status = if job.detail == "Invalid torrent" {
-                        "Invalid torrent"
-                    } else {
-                        "Metadata failed"
-                    }
-                    .into();
-                    self.picker = None;
-                    changed = true;
-                }
                 for job in &mut self.jobs {
-                    if let (Some(fetch), Some(queue)) = (&mut job.fetch, &self.queue) {
-                        match fetch.poll_all(&queue.metadata_dir()) {
-                            Ok(None) => continue,
-                            Ok(Some(plan)) => {
-                                job.plan = Some(plan);
-                                job.status = "Queued".into();
-                            }
-                            Err(e) => {
-                                job.detail = e.to_string();
-                                job.status = "Metadata failed".into();
-                            }
+                    if let Some(fetch) = &mut job.fetch {
+                        match fetch.poll() {
+                            Ok(()) if fetch.loading() || !job.all_files => continue,
+                            Ok(()) => match fetch.confirm(true) {
+                                Ok(plan) => {
+                                    job.plan = Some(plan);
+                                    job.status = "Queued".into();
+                                }
+                                Err(e) => job.metadata_error(e),
+                            },
+                            Err(e) => job.metadata_error(e),
                         }
                         job.fetch = None;
                         changed = true;
@@ -608,31 +594,63 @@ impl App {
         }
     }
 
-    /// Start pending work after processing events. Only non-seeding transfers
-    /// and disk operations occupy a download slot.
-    fn schedule(&mut self) -> bool {
-        const DOWNLOAD_SLOTS: usize = 3;
+    // Each submission owns a chooser. A multiline paste advances through
+    // that window one torrent at a time instead of opening a window per line.
+    fn schedule_metadata(&mut self) -> bool {
+        let mut batches = HashSet::new();
+        let mut active = self.jobs.iter().filter(|j| j.fetching()).count();
         let mut changed = false;
-        if self.picker.is_none() {
-            for (i, job) in self
-                .jobs
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, j)| j.status == "Choose files")
+        for job in &mut self.jobs {
+            let interactive = job.status == "Choose files";
+            if interactive {
+                if !batches.insert(job.batch) {
+                    continue;
+                }
+            } else if job.status != "Queued"
+                || !job.all_files
+                || job.plan.is_some()
+                || active >= METADATA_SLOTS
             {
-                match picker::Picker::new(i, &job.link, self.settings) {
-                    Ok(p) => {
-                        self.picker = Some(p);
-                        break;
-                    }
-                    Err(e) => {
-                        job.status = "Metadata failed".into();
-                        job.detail = e.to_string();
+                continue;
+            }
+            let picker = job.fetch.get_or_insert_with(picker::Picker::empty);
+            if !picker.waiting() || active >= METADATA_SLOTS {
+                continue;
+            }
+            let folder = self
+                .queue
+                .as_ref()
+                .map(queue::Queue::metadata_dir)
+                .unwrap_or_else(std::env::temp_dir);
+            match picker.start(
+                job.link.clone(),
+                folder,
+                self.settings,
+                self.notify.clone(),
+                job.skip_listing,
+            ) {
+                Ok(()) => {
+                    active += 1;
+                    if !interactive {
+                        job.status = "Fetching metadata".into();
+                        job.detail.clear();
                         changed = true;
                     }
                 }
+                Err(e) => {
+                    job.fetch = None;
+                    job.metadata_error(e);
+                    batches.remove(&job.batch);
+                    changed = true;
+                }
             }
         }
+        changed
+    }
+
+    fn schedule(&mut self) -> bool {
+        const DOWNLOAD_SLOTS: usize = 3;
+        let mut changed = self.schedule_metadata();
         let mut active = self
             .jobs
             .iter()
@@ -640,14 +658,10 @@ impl App {
                 j.run.as_ref().is_some_and(|t| !t.paused && !j.stats.seed) || j.disk_task.is_some()
             })
             .count();
-        let mut fetching = self.jobs.iter().filter(|job| job.fetch.is_some()).count();
         for job in &mut self.jobs {
             if job.status == "Queued" {
-                let metadata = job.all_files && job.plan.is_none();
-                if (metadata && fetching >= METADATA_SLOTS)
-                    || (!metadata
-                        && active >= DOWNLOAD_SLOTS
-                        && !(job.run.is_some() && job.stats.seed))
+                if job.all_files && job.plan.is_none()
+                    || active >= DOWNLOAD_SLOTS && !(job.run.is_some() && job.stats.seed)
                 {
                     continue;
                 }
@@ -665,20 +679,6 @@ impl App {
                         }
                         Err(e) => {
                             job.status = "Paused".into();
-                            job.detail = e.to_string();
-                        }
-                    }
-                    continue;
-                }
-                if metadata {
-                    match picker::Picker::new(0, &job.link, self.settings) {
-                        Ok(fetch) => {
-                            fetching += 1;
-                            job.fetch = Some(fetch);
-                            job.status = "Fetching metadata".into();
-                        }
-                        Err(e) => {
-                            job.status = "Metadata failed".into();
                             job.detail = e.to_string();
                         }
                     }

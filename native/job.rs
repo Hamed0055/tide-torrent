@@ -6,6 +6,28 @@ use crate::{
 };
 use std::{borrow::Cow, path::Path};
 impl Job {
+    pub fn picker(&self) -> Option<&crate::picker::Picker> {
+        self.fetch
+            .as_ref()
+            .filter(|_| self.status == "Choose files")
+    }
+
+    pub fn fetching(&self) -> bool {
+        self.fetch
+            .as_ref()
+            .is_some_and(|p| p.loading() && !p.waiting())
+    }
+
+    pub fn metadata_error(&mut self, e: std::io::Error) {
+        self.detail = e.to_string();
+        self.status = if self.detail == "Invalid torrent" {
+            "Invalid torrent"
+        } else {
+            "Metadata failed"
+        }
+        .into();
+    }
+
     pub(crate) fn label(&self) -> String {
         let name = self.name();
         if name.chars().nth(100).is_some() {

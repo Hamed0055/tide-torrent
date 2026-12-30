@@ -1,3 +1,4 @@
+pub const MAX_METADATA: u64 = 46 * 1024 * 1024;
 use std::path::Path;
 pub const SEEDS: [&str; 4] = ["Ratio 1", "Ratio 2", "Unlimited", "Off"];
 
@@ -253,7 +254,7 @@ struct Item {
 fn add(d: &Daemon, link: &str, opts: Value) -> io::Result<String> {
     let result = if Path::new(link).is_absolute() {
         // Base64 plus JSON must fit the private daemon's 64 MiB request limit.
-        if fs::metadata(link)?.len() > 46 * 1024 * 1024 {
+        if fs::metadata(link)?.len() > MAX_METADATA {
             return Err(io::Error::other(
                 "Torrent metadata exceeds the 46 MiB RPC limit",
             ));

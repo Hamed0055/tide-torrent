@@ -1,6 +1,7 @@
-use crate::{App, Msg, engine::Visibility};
+use crate::{App, Msg, engine::Visibility, picker::Action};
 use iced::keyboard::{Key, key::Named};
 use iced::widget::operation;
+use std::collections::HashMap;
 fn show_form() -> Task<Event> {
     Task::batch([
         operation::snap_to("queue", operation::RelativeOffset::START),
@@ -14,7 +15,7 @@ pub struct Desktop {
     main: window::Id,
     hidden: bool,
     focused: bool,
-    files: Option<window::Id>,
+    files: HashMap<usize, window::Id>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,11 +30,16 @@ pub enum Event {
 }
 
 fn open(size: Size) -> (window::Id, Task<Event>) {
-    let icon = image::load_from_memory(include_bytes!("tide-torrent.png"))
-        .expect("bundled desktop icon")
-        .into_rgba8();
+    static ICON: std::sync::OnceLock<Option<window::Icon>> = std::sync::OnceLock::new();
+    let icon = ICON.get_or_init(|| {
+        let rgba = image::load_from_memory(include_bytes!("tide-torrent.png"))
+            .expect("bundled desktop icon")
+            .into_rgba8();
+        let (w, h) = rgba.dimensions();
+        window::icon::from_rgba(rgba.into_raw(), w, h).ok()
+    });
     let mut settings = window::Settings {
-        icon: window::icon::from_rgba(icon.to_vec(), icon.width(), icon.height()).ok(),
+        icon: icon.clone(),
         size,
         exit_on_close_request: false,
         min_size: Some(Size::new(480., 320.)),
@@ -50,7 +56,7 @@ impl Desktop {
         let mut app = App::boot(tx.clone());
         app.can_hide = app.queue.is_some() && crate::open::listen(tx);
         let hidden = app.can_hide
-            && app.picker.is_none()
+            && app.jobs.iter().all(|j| j.picker().is_none())
             && app.error.is_empty()
             && std::env::args().skip(1).eq(["--background"]);
         app.backend.visibility(if hidden {
@@ -69,7 +75,7 @@ impl Desktop {
                 main,
                 hidden,
                 focused: false,
-                files: None,
+                files: HashMap::new(),
             },
             Task::batch([task, Task::run(rx, Event::Input)]),
         )
@@ -78,9 +84,43 @@ impl Desktop {
     pub fn title(&self, id: window::Id) -> String {
         if id == self.main {
             "Tide".into()
+        } else if let Some((job, _)) = self.picker(id) {
+            format!("Tide - Choose files - {}", job.label())
         } else {
             "Tide - Choose files".into()
         }
+    }
+
+    fn picker(&self, id: window::Id) -> Option<(&crate::Job, &crate::picker::Picker)> {
+        self.app.jobs.iter().find_map(|j| {
+            let p = j.picker()?;
+            (self.files.get(&j.batch) == Some(&id)).then_some((j, p))
+        })
+    }
+
+    fn sync_pickers(&mut self) -> Task<Event> {
+        let mut tasks = Vec::new();
+        self.files.retain(|batch, id| {
+            let keep = self
+                .app
+                .jobs
+                .iter()
+                .any(|j| j.batch == *batch && j.picker().is_some());
+            if !keep {
+                tasks.push(window::close(*id));
+            }
+            keep
+        });
+        for job in &self.app.jobs {
+            if job.picker().is_some() {
+                self.files.entry(job.batch).or_insert_with(|| {
+                    let (id, task) = open(Size::new(740., 610.));
+                    tasks.push(task);
+                    id
+                });
+            }
+        }
+        Task::batch(tasks)
     }
 
     pub fn subscription(&self) -> Subscription<Event> {
@@ -126,14 +166,21 @@ impl Desktop {
                 };
             }
             Event::Shortcut(id, key, command) => {
+                if id != self.main {
+                    let Some((_, p)) = self.picker(id) else {
+                        return Task::none();
+                    };
+                    return match (key.as_ref(), command) {
+                        (Key::Named(Named::Escape), false) => {
+                            self.update(Event::Input(Msg::Files(p.id, Action::Cancel)))
+                        }
+                        (Key::Character("f"), true) => {
+                            operation::focus(format!("file-search-{}", p.id))
+                        }
+                        _ => Task::none(),
+                    };
+                }
                 let msg = match (key.as_ref(), command) {
-                    (Key::Named(Named::Escape), false) if Some(id) == self.files => {
-                        Msg::CancelFiles
-                    }
-                    (Key::Character("f"), true) if Some(id) == self.files => {
-                        return operation::focus("file-search");
-                    }
-                    _ if id != self.main => return Task::none(),
                     (Key::Named(Named::Escape), false) if self.app.draft.is_some() => Msg::Settings,
                     (Key::Character(","), true) if self.app.draft.is_none() => Msg::Settings,
                     _ if self.app.draft.is_some() => return Task::none(),
@@ -158,9 +205,19 @@ impl Desktop {
                 };
                 return self.update(Event::Input(msg));
             }
-            Event::Input(msg @ Msg::Files(_)) => {
+            Event::Input(
+                msg @ Msg::Files(id, Action::Page(_) | Action::Search(_) | Action::Largest(_)),
+            ) => {
                 self.app.update(msg);
-                return operation::snap_to("file-list", operation::RelativeOffset::START);
+                return operation::snap_to(
+                    format!("file-list-{id}"),
+                    operation::RelativeOffset::START,
+                );
+            }
+            Event::Input(Msg::ShowFiles(batch)) => {
+                if let Some(&id) = self.files.get(&batch) {
+                    return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
+                }
             }
             Event::Input(msg @ Msg::Page(_)) => {
                 self.app.update(msg);
@@ -183,7 +240,7 @@ impl Desktop {
                     }
                 }
             }
-            Event::Input(Msg::Background) if self.app.can_hide && self.files.is_none() => {
+            Event::Input(Msg::Background) if self.app.can_hide && self.files.is_empty() => {
                 self.hidden = true;
                 self.app.backend.visibility(Visibility::Tray);
                 self.focused = false;
@@ -212,32 +269,24 @@ impl Desktop {
                 ]);
             }
             Event::Close(id) if id == self.main => return iced::exit(),
-            Event::Close(id) if Some(id) == self.files => self.app.update(Msg::CancelFiles),
-            Event::Close(_) => return Task::none(),
+            Event::Close(id) => {
+                if let Some((_, p)) = self.picker(id) {
+                    self.app.update(Msg::Files(p.id, Action::Cancel));
+                }
+            }
             Event::Opened(id) if id != self.main => return Task::none(),
             Event::Opened(_) => {}
             Event::Input(msg) => self.app.update(msg),
         }
-        match (self.files, self.app.picker.is_some()) {
-            (None, true) => {
-                let (id, task) = open(Size::new(740., 610.));
-                self.files = Some(id);
-                task
-            }
-            (Some(id), false) => {
-                self.files = None;
-                window::close(id)
-            }
-            _ => Task::none(),
-        }
+        self.sync_pickers()
     }
 
     pub fn view(&self, id: window::Id) -> Element<'_, Event> {
         if id == self.main {
             self.app.view().map(Event::Input)
-        } else if let Some(p) = &self.app.picker {
-            p.view(self.app.jobs[p.index].label(), &self.app.error)
-                .map(Event::Input)
+        } else if let Some((job, p)) = self.picker(id) {
+            p.view(job.label())
+                .map(move |a| Event::Input(Msg::Files(p.id, a)))
         } else {
             iced::widget::space().into()
         }
@@ -253,7 +302,7 @@ fn picker_tracks_its_torrent_when_queue_changes() {
         main: window::Id::unique(),
         hidden: false,
         focused: true,
-        files: None,
+        files: HashMap::new(),
     };
     desktop.app.dir = root.path().display().to_string();
     desktop.app.temp.clear();
@@ -262,19 +311,18 @@ fn picker_tracks_its_torrent_when_queue_changes() {
         std::fs::write(&path, b"test").unwrap();
         desktop.app.append(path.to_str().unwrap());
     }
-    desktop.app.add().unwrap();
+    desktop.app.add(false).unwrap();
     desktop.app.jobs[0].status = "Done".into();
     let _ = desktop.update(Event::Input(Msg::Tick));
-    let picker = desktop.files.unwrap();
+    let picker = *desktop.files.values().next().unwrap();
     assert_ne!(picker, desktop.main);
     let _ = desktop.update(Event::Input(Msg::Remove(0)));
-    let index = desktop.app.picker.as_ref().unwrap().index;
-    assert_eq!(desktop.app.jobs[index].label(), "first.torrent");
+    assert_eq!(desktop.picker(picker).unwrap().0.label(), "first.torrent");
     let _ = desktop.update(Event::Close(picker));
-    assert_eq!(desktop.files, Some(picker));
+    assert_eq!(desktop.files.values().next(), Some(&picker));
     assert_eq!(desktop.app.jobs[0].label(), "second.torrent");
     let _ = desktop.update(Event::Shortcut(picker, Key::Named(Named::Escape), false));
-    assert!(desktop.files.is_none());
+    assert!(desktop.files.is_empty());
     assert!(desktop.app.jobs.is_empty());
 }
 
@@ -285,7 +333,7 @@ fn shortcuts_respect_settings_and_preserve_input() {
         main: window::Id::unique(),
         hidden: false,
         focused: true,
-        files: None,
+        files: HashMap::new(),
     };
     d.app.append("sample.torrent");
     let _ = d.update(Event::Input(Msg::Compose(false)));
@@ -298,4 +346,79 @@ fn shortcuts_respect_settings_and_preserve_input() {
     let _ = d.update(Event::Shortcut(d.main, Key::Character("n".into()), true));
     assert!(d.app.composing);
     assert_eq!(d.app.input.text().trim(), "sample.torrent");
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn pasted_link_gets_its_own_picker_while_first_lookup_stalls() {
+    use iced::widget::text_editor;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::Duration,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut d = Desktop {
+        app: App::new(),
+        main: window::Id::unique(),
+        hidden: false,
+        focused: true,
+        files: HashMap::new(),
+    };
+    d.app.restore(root.path().join("queue.json")).unwrap();
+    d.app.dir = root.path().to_string_lossy().into_owned();
+    d.app.temp.clear();
+    d.app.settings.limited = true;
+    let (tx, mut rx) = iced::futures::channel::mpsc::channel(16);
+    d.app.notify = Some(tx);
+    let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
+    d.app.append(&format!(
+        "http://{}/slow.torrent",
+        stalled.local_addr().unwrap()
+    ));
+    let _ = d.update(Event::Input(Msg::Add));
+    let first = *d.files.values().next().unwrap();
+    let old = d.picker(first).unwrap().1.id;
+    let fast = TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = format!("http://{}/fast.torrent", fast.local_addr().unwrap());
+    let _ = d.update(Event::Input(Msg::Edit(text_editor::Action::Edit(
+        text_editor::Edit::Paste(link.into()),
+    ))));
+    let _ = d.update(Event::Shortcut(d.main, Key::Named(Named::Enter), true));
+    assert_eq!(d.files.len(), 2);
+    let second = *d.files.values().find(|&&id| id != first).unwrap();
+    assert_ne!(d.picker(second).unwrap().1.id, old);
+    std::thread::spawn(move || {
+        let (mut stream, _) = fast.accept().unwrap();
+        stream.read_exact(&mut [0; 4]).unwrap();
+        let torrent=b"d8:announce26:http://127.0.0.1:1/tracker4:infod6:lengthi3e4:name6:sample12:piece lengthi16384e6:pieces20:012345678901234567897:privatei1eee";
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/x-bittorrent\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",torrent.len()).unwrap();
+        stream.write_all(torrent).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+    });
+    // No timer ticks. The metadata worker must notify the app.
+    for _ in 0..300 {
+        if let Ok(msg) = rx.try_recv() {
+            let _ = d.update(Event::Input(msg));
+            if !d.picker(second).unwrap().1.loading() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(d.picker(first).unwrap().1.loading());
+    assert!(!d.picker(second).unwrap().1.loading());
+    let key = d.picker(second).unwrap().1.id;
+    let _ = d.update(Event::Input(Msg::Files(key, Action::Toggle(None, false))));
+    let _ = d.update(Event::Input(Msg::Files(key, Action::Download)));
+    assert!(!d.picker(second).unwrap().1.error.is_empty());
+    assert!(d.picker(first).unwrap().1.error.is_empty());
+    let _ = d.update(Event::Close(first));
+    let _ = d.update(Event::Input(Msg::Files(old, Action::Cancel)));
+    assert_eq!(d.files.len(), 1);
+    assert_eq!(d.picker(second).unwrap().0.label(), "fast.torrent");
+    let _ = d.update(Event::Close(second));
+    assert!(d.app.jobs.is_empty());
+    assert_eq!(root.path().join("metadata").read_dir().unwrap().count(), 0);
 }
