@@ -15,11 +15,11 @@ if [[ ! -x runtime/bin/aria2c ]] && ! command -v aria2c >/dev/null; then
 	exit 1
 fi
 version=$(./tide-torrent --version)
-if [[ ! $version =~ ^Tide\ ([0-9]+\.[0-9]+\.[0-9]+)\ beta\ ([0-9]+)$ ]]; then
+if [[ ! $version =~ ^Tide\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
 	printf 'Unrecognized Tide build.\n' >&2
 	exit 1
 fi
-app="$HOME/.local/lib/tide-torrent-${BASH_REMATCH[1]}-beta.${BASH_REMATCH[2]}"
+app="$HOME/.local/lib/tide-torrent-${BASH_REMATCH[1]}"
 if [[ -d runtime ]]; then
 	app="$app-portable"
 fi

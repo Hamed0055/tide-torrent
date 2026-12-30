@@ -15,7 +15,7 @@ tar xzf "$out/$name.tar.gz" -C "$stage"
 # shellcheck disable=SC2016
 cargo rustc --release --locked -- -L "native=$work/link" \
 	-C 'link-arg=-Wl,--disable-new-dtags,-rpath,/usr/lib64:/usr/lib/x86_64-linux-gnu:/usr/lib:$ORIGIN/runtime/desktop'
-cp target/release/tide-torrent "$stage/$name/"
+cp "${CARGO_TARGET_DIR:-target}/release/tide-torrent" "$stage/$name/"
 cp -R "$work/runtime" "$stage/$name/"
 cp native/runtime.sh "$stage/$name/runtime/"
 tar --owner=0 --group=0 -czf "$out/$archive" -C "$stage" "$name"

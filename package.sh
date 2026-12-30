@@ -7,14 +7,15 @@ mkdir -p target/packages
 out=$(realpath target/packages)
 build=$(mktemp -d "/tmp/tide-package.XXXXXXXX")
 trap 'rm -rf -- "$build"' EXIT
-version=$(target/release/tide-torrent --version | cut -d' ' -f2)
+target=${CARGO_TARGET_DIR:-target}
+version=$("$target/release/tide-torrent" --version | cut -d' ' -f2)
 name=tide-torrent-$version
-install -Dm755 target/release/tide-torrent run.sh install.sh -t "$build/$name"
+install -Dm755 "$target/release/tide-torrent" run.sh install.sh -t "$build/$name"
 install -Dm644 README.md DEVELOPING.md native/tide-torrent.desktop native/tide-torrent.png LICENSE -t "$build/$name"
 python3 native/notices.py >"$build/$name/THIRD-PARTY.txt"
 cp native/PKGBUILD "$build/"
 cargo package --locked --no-verify
-cp "target/package/$name.crate" "$build/"
+cp "$target/package/$name.crate" "$build/"
 cd "$build"
 tar --owner=0 --group=0 -czf "$name.tar.gz" "$name"
 set -- "$name.tar.gz" "$name.crate"

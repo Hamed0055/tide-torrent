@@ -22,6 +22,7 @@ XDG_RUNTIME_DIR="$sandbox" XDG_CONFIG_HOME="$sandbox/config" \
 | --- | --- |
 | Events, queue slots, batch validation | main.rs |
 | Window lifecycle, shortcuts, single instance, tray | desktop.rs, open.rs, tray.rs |
+| Filtered queue actions and display state | list.rs |
 | Transfer cards and styles | view.rs |
 | Bandwidth and discovery preferences | settings.rs |
 | Metadata lookup, selection and file indices | picker.rs |
@@ -43,6 +44,10 @@ XDG_RUNTIME_DIR="$sandbox" XDG_CONFIG_HOME="$sandbox/config" \
 - A hidden queue needs notifications for backend completion and the
   transition to seeding. Batch status requests on the controller thread.
   Check both cases when changing RPC polling or shutdown handling.
+- Keep queue and picker indices stable under filtering, paging and sorting.
+  Bulk actions target all matches. The stored file order must never change.
+- Never resume an older recovered queue without user action. Test damaged
+  primary and previous files separately.
 
 ## Measuring performance
 
@@ -52,7 +57,7 @@ cargo test --release --locked large_queue_view -- --ignored --nocapture
 
 The fixture creates 100 paused transfers with 1,000 file entries each.
 Each of five batches prints the mean milliseconds per view construction.
-Compare the median across batches on the same machine. This excludes
+Compare the median across batches on the same machine. This measures the first page (20 cards) in 0.4.0 and all 100 cards in earlier builds. This excludes
 layout, painting, disk access and network traffic.
 
 For a separate background comparison, sample the release executable and

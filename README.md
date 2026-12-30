@@ -1,4 +1,4 @@
-# Tide 0.3.2 beta 3
+# Tide 0.4.0
 
 Tide is a lightweight Wayland client for downloading and seeding torrents in the background.
 Written in Rust, it shares one aria2c process across active transfers.
@@ -6,17 +6,19 @@ Written in Rust, it shares one aria2c process across active transfers.
 ## Features
 
 - Open magnets, local torrent files and direct links to torrent files.
-- Select individual files or choose **Download all** while waiting for metadata.
+- Search files by path, sort by size, select matching files or choose **Download all** while waiting.
+- Filter transfers by name and status. Pause and resume the whole queue or just the matches.
 - Pause, resume and retry transfers. Keep the queue and settings across restarts.
-- Track speed, peers, total size, progress and estimated time remaining.
+- Track aggregate speeds, peers, size, progress, ETA and session upload ratio.
 - Seed to a target ratio, seed indefinitely or disable seeding.
 - Use separate temporary and destination folders. Check existing files and prevent overwrites.
-- Switch between Max, Medium and Lite bandwidth limits.
+- Switch between Max, Medium and Lite limits without restarting transfers.
 - Run in the system tray and optionally limit peer discovery.
 
 ## Install
 
-Choose one method. Download packages from the [0.3.2 beta release](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.3).
+Choose one method. Local builds are in `target/packages/`. Published packages
+are on the [releases page](https://github.com/Hamed0055/tide-torrent/releases).
 To verify downloaded packages, save `SHA256SUMS` alongside them and run
 `sha256sum --check --ignore-missing SHA256SUMS`.
 
@@ -30,7 +32,7 @@ Use this native package on Arch and its rolling derivatives. Pacman manages
 aria2 and the desktop libraries. The portable runtime is excluded.
 
 ```sh
-sudo pacman -U ./tide-torrent-0.3.2-3-x86_64.pkg.tar.zst
+sudo pacman -U ./tide-torrent-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Portable Linux with Bash (x86_64, glibc 2.36 or newer)
@@ -42,14 +44,14 @@ libgcc, trusted CA certificates and system fonts. Install xdg-utils for
 **Open folder**. The included libraries update with the portable package.
 
 ```sh
-tar -xzf tide-torrent-0.3.2-linux-x86_64.tar.gz
-cd tide-torrent-0.3.2
+tar -xzf tide-torrent-0.4.0-linux-x86_64.tar.gz
+cd tide-torrent-0.4.0
 bash install.sh
 ```
 
 The installer adds a menu entry and `~/.local/bin/tide-torrent` for your user.
 To run without installing, use `./run.sh` in the extracted folder.
-The smaller `tide-torrent-0.3.2.tar.gz` uses the same commands with its
+The smaller `tide-torrent-0.4.0.tar.gz` uses the same commands with its
 own filename. It targets glibc 2.43 or newer and uses system dependencies.
 Extract each archive in a separate directory.
 
@@ -57,17 +59,17 @@ Extract each archive in a separate directory.
 
 Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils, GNU coreutils,
 a C toolchain and current stable Rust.
-Build the tagged source directly from GitHub with Cargo.
+From the 0.4.0 source checkout, run the following command.
 
 ```sh
-cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.3 tide-torrent
+cargo install --locked --path .
 ```
 
 Alternatively, extract the release's Cargo source package in a clean directory.
 
 ```sh
-tar -xzf tide-torrent-0.3.2.crate
-cargo install --locked --path ./tide-torrent-0.3.2
+tar -xzf tide-torrent-0.4.0.crate
+cargo install --locked --path ./tide-torrent-0.4.0
 ```
 
 Cargo installs the command only. Run `tide-torrent --version` to check the
@@ -83,7 +85,7 @@ Tide does not provide or endorse pirated content. Peers can see your IP address.
 
 ## License
 
-Tide 0.3.2 is distributed under the [MIT License](LICENSE).
+Tide 0.4.0 is distributed under the [MIT License](LICENSE).
 Third-party components retain their own licenses. The binary packages include
 third-party notices. The portable archive includes the separate GPL-licensed
 aria2c executable, its source, build script and license under `runtime/`.
@@ -91,11 +93,18 @@ aria2c executable, its source, build script and license under `runtime/`.
 ## Upgrading
 
 Quit any running Tide instance, including its tray icon, before launching
-the beta. The existing queue, settings, cached metadata, partial files and
-paused states use the same locations as 0.2.0 and 0.3.1. No import is required.
+0.4.0. The existing queue, settings, cached metadata, partial files and
+paused states use the same locations as 0.2.0 through 0.3.2. No import is required.
 Back up the private configuration directory before testing on real data.
-Do not run two versions on the same downloads. To roll back, quit the beta
-and launch 0.2.0. Finish or stop any pending **Download all** metadata jobs
+Do not run two versions on the same downloads. To roll back, quit 0.4.0
+and launch [0.3.2 beta 3](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.3.2-beta.3).
+To build that specific fallback from source, use the pinned tag.
+
+```sh
+cargo install --locked --git https://github.com/Hamed0055/tide-torrent.git --tag v0.3.2-beta.3 tide-torrent
+```
+
+For a rollback to 0.2.0 only, finish or stop any pending **Download all** metadata jobs
 first, since 0.2.0 does not recognize that new state.
 
 ## Using Tide
@@ -109,11 +118,45 @@ pick a few. Press **Download** to start. Closing the checklist or pressing **Can
 For batches, the next torrent appears in the same checklist window.
 Missing folders are created automatically.
 
+### Finding files
+
+Press Ctrl+F in **Choose files** and search for a folder, filename or
+extension. **Largest first** changes the display order. File selection always
+uses the original torrent indices. **Select matches** and **Clear matches**
+leave hidden files unchanged. **Only matches** deselects everything else.
+These actions cover all matching pages. The count and size at the bottom
+include all selected files, even those outside the search results.
+A page contains up to 100 files.
+
+### Managing the queue
+
+Ctrl+F in the main window focuses search. Combine a name with a status
+filter, then use **Pause matches** or **Resume matches** to control all
+matching transfers across pages. Reset or Escape clears the filters.
+Without filters, the buttons apply to the entire queue. Stopped and failed
+jobs require Retry. Disk moves and verification continue until finished.
+Only 20 cards are displayed per page.
+
+**Details** shows the destination, working folder when present, selected
+file totals when available and uploaded bytes for the current aria2 session.
+The session ratio divides uploaded bytes by total transfer size. The speed
+summary covers the entire queue even while filtering.
+
+### Queue recovery
+
+Tide keeps the previous saved queue in `queue.previous.json` beside
+`queue.json`. If the queue cannot be parsed, Tide saves the damaged file
+and recovers from a readable previous copy. Review the recovered entries
+before resuming. Transfers that were running or waiting return paused.
+If neither copy parses, Tide leaves the files intact and reports an error.
+Backups contain private torrent links. They do not contain downloaded data.
+
 ### Slow magnets
 
 Press **Download all** while the picker is fetching metadata to close
-the checklist and queue every file. The existing lookup stays connected
-to any peers it has found. You can hide Tide, add another torrent or
+the checklist and queue every file. Tide keeps the lookup connected if
+one of its three background metadata slots is available. Other magnets
+wait in the queue until a slot opens. You can hide Tide, add another torrent or
 stop the pending lookup in the queue. If the lookup fails, retry from
 the queue. Tide never switches to downloading everything on a timer.
 
@@ -158,7 +201,10 @@ before hiding the window.
 
 Use `./run.sh --background` to start hidden in your Wayland session.
 Tide shows a window if it needs input or cannot establish its local socket.
-When hidden, Tide checks active transfers in one batch every five seconds.
+Tide checks transfers every second while focused and every five seconds
+when unfocused. In the tray it checks every five seconds during downloads,
+or every 15 seconds if all active transfers are seeding. Reopening the
+window requests fresh stats immediately.
 Empty and fully paused queues need no recurring status queries.
 Metadata lookups and disk moves use separate completion checks.
 
@@ -171,7 +217,8 @@ Both profiles apply per torrent. Adjust rates in Settings to suit your
 connection and concurrent transfers. Latency depends on network conditions.
 Existing Slow settings migrate to Medium.
 
-Changing effective limits or discovery reconnects the shared session.
+Speed changes apply to running and paused transfers through aria2 RPC.
+Changing peer discovery reconnects the shared session.
 Tide may recheck files and reset their session ratios. Paused jobs wait
 for Resume. Tide saves these preferences in settings.json beside the queue.
 
@@ -181,9 +228,9 @@ be available and trackerless magnets may stall. This does not hide your
 IP from peers or trackers. See the [aria2 options](https://aria2.github.io/manual/en/html/aria2c.html)
 and [BitTorrent peer protocol](https://www.bittorrent.org/beps/bep_0003.html).
 
-## Beta limitations
+## Limitations
 
-The beta accepts torrent metadata files up to 46 MiB via RPC. Each
+Tide accepts torrent metadata files up to 46 MiB via RPC. Each
 transfer keeps its own bandwidth cap. A shared backend failure can
 interrupt multiple transfers. Use Retry to reconnect failed jobs.
 Keep the original torrent files and working folders until transfers
