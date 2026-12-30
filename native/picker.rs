@@ -1,7 +1,7 @@
 use crate::{Msg, stats::size};
 use iced::{
     Element, Fill,
-    widget::{button, checkbox, column, container, row, scrollable, space, text},
+    widget::{button, checkbox, column, container, row, scrollable, space, text, text_input},
 };
 use std::{
     fs, io,
@@ -25,7 +25,22 @@ struct Entry {
     checked: bool,
 }
 
+const PAGE: usize = 100;
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    Search(String),
+    Largest(bool),
+    Page(usize),
+    OnlyMatches,
+}
+
 pub struct Picker {
+    query: String,
+    largest: bool,
+    page: usize,
+    // Indices into entries, which always retains the torrent's file order.
+    visible: Vec<usize>,
     pub index: usize,
     scratch: TempDir,
     child: Option<Child>,
@@ -51,15 +66,21 @@ fn aria() -> Command {
     cmd
 }
 impl Picker {
-    pub fn new(index: usize, link: &str, settings: crate::settings::Settings) -> io::Result<Self> {
-        let scratch = tempfile::tempdir()?;
-        let mut picker = Self {
+    fn empty(index: usize) -> io::Result<Self> {
+        Ok(Self {
             index,
-            scratch,
+            scratch: tempfile::tempdir()?,
             child: None,
             metadata: None,
             entries: vec![],
-        };
+            query: String::new(),
+            largest: false,
+            page: 0,
+            visible: vec![],
+        })
+    }
+    pub fn new(index: usize, link: &str, settings: crate::settings::Settings) -> io::Result<Self> {
+        let mut picker = Self::empty(index)?;
         if Path::new(link).is_absolute() {
             let copy = picker.scratch.path().join("input.torrent");
             fs::copy(link, &copy)?;
@@ -152,16 +173,59 @@ impl Picker {
         let data = fs::read(self.scratch.path().join("listing"))?;
         self.entries = parse(&String::from_utf8_lossy(&data))
             .ok_or_else(|| io::Error::other("Invalid torrent"))?;
+        self.rebuild();
         Ok(())
     }
+    fn rebuild(&mut self) {
+        self.page = 0;
+        let query = self.query.trim().to_lowercase();
+        self.visible = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| query.is_empty() || e.path.to_lowercase().contains(&query))
+            .map(|(i, _)| i)
+            .collect();
+        if self.largest {
+            self.visible
+                .sort_by_key(|&i| std::cmp::Reverse(self.entries[i].bytes));
+        }
+    }
+    pub fn change(&mut self, action: Action) {
+        match action {
+            Action::Search(query) => self.query = query,
+            Action::Largest(enabled) => self.largest = enabled,
+            Action::Page(page) => {
+                self.page = page.min(self.visible.len().saturating_sub(1) / PAGE);
+                return;
+            }
+            Action::OnlyMatches => {
+                if !self.visible.is_empty() {
+                    for e in &mut self.entries {
+                        e.checked = false;
+                    }
+                    self.toggle(None, true);
+                }
+                return;
+            }
+        }
+        self.rebuild();
+    }
     pub fn toggle(&mut self, item: Option<usize>, checked: bool) {
-        for (i, e) in self.entries.iter_mut().enumerate() {
-            if item.is_none_or(|n| n == i) {
-                e.checked = checked
+        if let Some(i) = item {
+            if let Some(e) = self.entries.get_mut(i) {
+                e.checked = checked;
+            }
+        } else {
+            for &i in &self.visible {
+                self.entries[i].checked = checked;
             }
         }
     }
     pub fn confirm(&self, folder: &Path) -> io::Result<Plan> {
+        if self.loading() {
+            return Err(io::Error::other("Still fetching metadata"));
+        }
         let indices = ranges(&self.entries);
         if indices.is_empty() {
             return Err(io::Error::other("Select at least one file"));
@@ -202,7 +266,7 @@ impl Picker {
                 .shaping(text::Shaping::Advanced)
                 .wrapping(text::Wrapping::WordOrGlyph)
         ]
-        .spacing(14);
+        .spacing(8);
         let mut actions = row![
             button("Cancel")
                 .style(crate::view::secondary)
@@ -220,19 +284,80 @@ impl Picker {
                 .push(text("Fetching torrent metadata...")).push(text("Download all skips file selection. Tide will wait for metadata in the background.").size(14))
                 .push(space::vertical());
         } else {
+            use crate::view::{panel, primary, secondary};
+            let filtered = !self.query.trim().is_empty();
+            let (count, bytes) = self
+                .entries
+                .iter()
+                .filter(|e| e.checked)
+                .fold((0, 0u64), |(n, bytes), e| {
+                    (n + 1, bytes.saturating_add(e.bytes))
+                });
+            let checked = self
+                .visible
+                .iter()
+                .filter(|&&i| self.entries[i].checked)
+                .count();
+            let mut search = row![
+                text_input("Find files or folders", &self.query)
+                    .id("file-search")
+                    .size(15)
+                    .on_input(|s| Msg::Files(Action::Search(s)))
+            ]
+            .spacing(8)
+            .align_y(iced::Center);
+            if !self.query.is_empty() {
+                search = search.push(
+                    button(text("Reset").size(14))
+                        .style(secondary)
+                        .on_press(Msg::Files(Action::Search(String::new()))),
+                );
+            }
+            search = search.push(
+                checkbox(self.largest)
+                    .label("Largest first")
+                    .text_size(14)
+                    .on_toggle(|v| Msg::Files(Action::Largest(v))),
+            );
+            let mut tools = row![
+                button(
+                    text(if filtered {
+                        "Select matches"
+                    } else {
+                        "Select all"
+                    })
+                    .size(14)
+                )
+                .style(secondary)
+                .on_press_maybe(
+                    (checked < self.visible.len()).then_some(Msg::SelectFile(None, true))
+                ),
+                button(text(if filtered { "Clear matches" } else { "Clear" }).size(14))
+                    .style(secondary)
+                    .on_press_maybe((checked > 0).then_some(Msg::SelectFile(None, false)))
+            ]
+            .spacing(6)
+            .align_y(iced::Center);
+            if filtered {
+                tools = tools.push(
+                    button(text("Only matches").size(14))
+                        .style(secondary)
+                        .on_press_maybe(
+                            (!self.visible.is_empty()).then_some(Msg::Files(Action::OnlyMatches)),
+                        ),
+                );
+            }
+            body = body.push(search).push(tools.wrap());
             let mut list = column![].spacing(8);
-            let mut count = 0;
-            let mut bytes = 0u64;
-            for (i, e) in self.entries.iter().enumerate() {
-                if e.checked {
-                    count += 1;
-                    bytes = bytes.saturating_add(e.bytes)
-                }
+            for &i in self.visible.iter().skip(self.page * PAGE).take(PAGE) {
+                let e = &self.entries[i];
                 list = list.push(
                     row![
                         checkbox(e.checked)
                             .label(&e.path)
+                            .text_size(15)
                             .text_shaping(text::Shaping::Advanced)
+                            .text_wrapping(text::Wrapping::WordOrGlyph)
                             .width(Fill)
                             .on_toggle(move |v| Msg::SelectFile(Some(i), v)),
                         text(size(e.bytes)).size(14)
@@ -240,40 +365,63 @@ impl Picker {
                     .spacing(10),
                 );
             }
-            body = body
-                .push(
-                    row![
-                        button("Select all")
-                            .style(crate::view::secondary)
-                            .on_press_maybe(
-                                (count < self.entries.len()).then_some(Msg::SelectFile(None, true))
-                            ),
-                        button("Clear")
-                            .style(crate::view::secondary)
-                            .on_press_maybe((count > 0).then_some(Msg::SelectFile(None, false))),
-                        space::horizontal(),
-                        text(format!(
-                            "{count}/{} selected  {}",
-                            self.entries.len(),
-                            size(bytes)
-                        ))
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center),
+            if self.visible.is_empty() {
+                list = list.push(text("No matching files. Your selection is unchanged.").size(14));
+            }
+            body = body.push(
+                container(
+                    scrollable(list.padding([8, 14]).width(Fill))
+                        .id("file-list")
+                        .height(Fill),
                 )
-                .push(
-                    container(scrollable(list.padding(10)).height(Fill)).style(crate::view::panel),
-                );
-            actions = actions.push(
-                button("Download")
-                    .style(crate::view::primary)
-                    .on_press_maybe((count > 0).then_some(Msg::Download)),
+                .style(panel),
             );
+            let pages = self.visible.len().div_ceil(PAGE);
+            if pages > 1 {
+                body = body.push(
+                    row![
+                        button(text("Previous").size(14))
+                            .style(secondary)
+                            .on_press_maybe(
+                                self.page
+                                    .checked_sub(1)
+                                    .map(|p| Msg::Files(Action::Page(p)))
+                            ),
+                        space::horizontal(),
+                        text(format!("Page {} of {pages}", self.page + 1)).size(14),
+                        space::horizontal(),
+                        button(text("Next").size(14))
+                            .style(secondary)
+                            .on_press_maybe(
+                                (self.page + 1 < pages)
+                                    .then_some(Msg::Files(Action::Page(self.page + 1)))
+                            )
+                    ]
+                    .align_y(iced::Center),
+                );
+            }
+            actions = actions
+                .push(
+                    text(format!(
+                        "{count}/{} selected  {}",
+                        self.entries.len(),
+                        size(bytes)
+                    ))
+                    .size(14),
+                )
+                .push(space::horizontal())
+                .push(
+                    button("Download")
+                        .style(primary)
+                        .on_press_maybe((count > 0).then_some(Msg::Download)),
+                );
         }
         if !error.is_empty() {
             body = body.push(text(error).style(text::danger));
         }
-        container(body.push(actions)).padding(14).into()
+        container(body.push(actions.align_y(iced::Center)))
+            .padding(12)
+            .into()
     }
 }
 
@@ -349,19 +497,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("input.torrent");
         fs::write(&file, b"test fixture").unwrap();
-        let mut p = Picker {
-            index: 0,
-            scratch: tempfile::tempdir().unwrap(),
-            child: None,
-            metadata: Some(file),
-            entries: (1..=3)
-                .map(|i| Entry {
-                    path: i.to_string(),
-                    bytes: 1,
-                    checked: true,
-                })
-                .collect(),
-        };
+        let mut p = Picker::empty(0).unwrap();
+        p.metadata = Some(file);
+        p.entries = (1..=3)
+            .map(|i| Entry {
+                path: i.to_string(),
+                bytes: 1,
+                checked: true,
+            })
+            .collect();
+        p.rebuild();
         p.toggle(None, false);
         assert!(p.confirm(root.path()).is_err());
         p.toggle(Some(1), true);
@@ -370,5 +515,33 @@ mod tests {
         assert_eq!(restored.indices, "2");
         assert_eq!(restored.skipped, [1, 3]);
         assert_eq!(fs::read(restored.metadata).unwrap(), b"test fixture");
+    }
+
+    #[test]
+    fn sorting_and_filtered_actions_keep_original_file_numbers() {
+        let mut p = Picker::empty(0).unwrap();
+        p.entries = (1..=205)
+            .map(|i| Entry {
+                path: format!("Bundle/part-{i}.{}", if i % 2 == 0 { "zip" } else { "txt" }),
+                bytes: i,
+                checked: true,
+            })
+            .collect();
+        p.change(Action::Search(".ZIP".into()));
+        p.change(Action::Largest(true));
+        assert_eq!(p.visible.len(), 102);
+        assert_eq!(p.visible[0], 203);
+        p.change(Action::Page(1));
+        p.toggle(None, false);
+        assert!(p.entries[0].checked && !p.entries[1].checked);
+        p.change(Action::OnlyMatches);
+        assert_eq!(p.entries.iter().filter(|e| e.checked).count(), 102);
+        p.change(Action::Search("part-20.".into()));
+        assert_eq!(p.page, 0);
+        p.change(Action::OnlyMatches);
+        assert_eq!(ranges(&p.entries), "20");
+        p.change(Action::Search("does not exist".into()));
+        p.change(Action::OnlyMatches);
+        assert_eq!(ranges(&p.entries), "20");
     }
 }

@@ -121,6 +121,7 @@ enum Msg {
     Seed(&'static str),
     Add,
     SelectFile(Option<usize>, bool),
+    Files(picker::Action),
     CancelFiles,
     Download,
     DownloadAll,
@@ -351,6 +352,12 @@ impl App {
                 }
                 Ok(())
             }),
+            Msg::Files(action) => {
+                if let Some(p) = &mut self.picker {
+                    p.change(action);
+                }
+                return;
+            }
             Msg::SelectFile(item, checked) => {
                 if let Some(p) = &mut self.picker {
                     p.toggle(item, checked)

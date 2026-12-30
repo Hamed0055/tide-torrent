@@ -130,6 +130,9 @@ impl Desktop {
                     (Key::Named(Named::Escape), false) if Some(id) == self.files => {
                         Msg::CancelFiles
                     }
+                    (Key::Character("f"), true) if Some(id) == self.files => {
+                        return operation::focus("file-search");
+                    }
                     _ if id != self.main => return Task::none(),
                     (Key::Named(Named::Escape), false) if self.app.draft.is_some() => Msg::Settings,
                     (Key::Character(","), true) if self.app.draft.is_none() => Msg::Settings,
@@ -154,6 +157,10 @@ impl Desktop {
                     _ => return Task::none(),
                 };
                 return self.update(Event::Input(msg));
+            }
+            Event::Input(msg @ Msg::Files(_)) => {
+                self.app.update(msg);
+                return operation::snap_to("file-list", operation::RelativeOffset::START);
             }
             Event::Input(msg @ Msg::Page(_)) => {
                 self.app.update(msg);
