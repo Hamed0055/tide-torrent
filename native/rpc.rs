@@ -36,12 +36,15 @@ impl Daemon {
             .arg(format!("--stop-with-process={}", std::process::id()))
             .arg(format!("--enable-dht={}", !settings.limited))
             .arg(format!("--enable-peer-exchange={}", !settings.limited))
+            .arg(format!(
+                "--max-concurrent-downloads={}",
+                crate::settings::MAX_ACTIVE
+            ))
             .args([
                 "--enable-rpc",
                 "--rpc-listen-all=false",
                 "--rpc-save-upload-metadata=false",
                 "--rpc-max-request-size=64M",
-                "--max-concurrent-downloads=1000",
                 "--max-download-result=2000",
                 "--bt-enable-lpd=false",
                 "--enable-dht6=false",

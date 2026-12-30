@@ -6,6 +6,7 @@ mod open;
 mod picker;
 mod queue;
 mod rpc;
+mod scheduler;
 mod settings;
 mod stats;
 mod storage;
@@ -143,7 +144,6 @@ enum Msg {
     Magnet(usize),
     Remove(usize),
 }
-const METADATA_SLOTS: usize = 3;
 
 impl App {
     fn new() -> Self {
@@ -509,6 +509,7 @@ impl App {
                 } else {
                     if self.jobs[i].status == "Done" {
                         self.jobs[i].reseed = false;
+                        self.jobs[i].stats.seed = false;
                     }
                     self.jobs[i].status = "Queued".into();
                 }
@@ -592,123 +593,5 @@ impl App {
         if self.schedule() || changed {
             self.checkpoint()
         }
-    }
-
-    // Each submission owns a chooser. A multiline paste advances through
-    // that window one torrent at a time instead of opening a window per line.
-    fn schedule_metadata(&mut self) -> bool {
-        let mut batches = HashSet::new();
-        let mut active = self.jobs.iter().filter(|j| j.fetching()).count();
-        let mut changed = false;
-        for job in &mut self.jobs {
-            let interactive = job.status == "Choose files";
-            if interactive {
-                if !batches.insert(job.batch) {
-                    continue;
-                }
-            } else if job.status != "Queued"
-                || !job.all_files
-                || job.plan.is_some()
-                || active >= METADATA_SLOTS
-            {
-                continue;
-            }
-            let picker = job.fetch.get_or_insert_with(picker::Picker::empty);
-            if !picker.waiting() || active >= METADATA_SLOTS {
-                continue;
-            }
-            let folder = self
-                .queue
-                .as_ref()
-                .map(queue::Queue::metadata_dir)
-                .unwrap_or_else(std::env::temp_dir);
-            match picker.start(
-                job.link.clone(),
-                folder,
-                self.settings,
-                self.notify.clone(),
-                job.skip_listing,
-            ) {
-                Ok(()) => {
-                    active += 1;
-                    if !interactive {
-                        job.status = "Fetching metadata".into();
-                        job.detail.clear();
-                        changed = true;
-                    }
-                }
-                Err(e) => {
-                    job.fetch = None;
-                    job.metadata_error(e);
-                    batches.remove(&job.batch);
-                    changed = true;
-                }
-            }
-        }
-        changed
-    }
-
-    fn schedule(&mut self) -> bool {
-        const DOWNLOAD_SLOTS: usize = 3;
-        let mut changed = self.schedule_metadata();
-        let mut active = self
-            .jobs
-            .iter()
-            .filter(|j| {
-                j.run.as_ref().is_some_and(|t| !t.paused && !j.stats.seed) || j.disk_task.is_some()
-            })
-            .count();
-        for job in &mut self.jobs {
-            if job.status == "Queued" {
-                if job.all_files && job.plan.is_none()
-                    || active >= DOWNLOAD_SLOTS && !(job.run.is_some() && job.stats.seed)
-                {
-                    continue;
-                }
-                changed = true;
-                job.detail.clear();
-                if let Some(t) = &mut job.run {
-                    debug_assert!(t.paused);
-                    debug_assert!(!t.settings.connection_changes(self.settings));
-                    match t.pause() {
-                        Ok(()) => {
-                            job.status = "Running".into();
-                            if !job.stats.seed {
-                                active += 1;
-                            }
-                        }
-                        Err(e) => {
-                            job.status = "Paused".into();
-                            job.detail = e.to_string();
-                        }
-                    }
-                    continue;
-                }
-                match job.prepare() {
-                    Ok(false) => {
-                        active += 1;
-                        continue;
-                    }
-                    Err(e) => {
-                        job.status = "File conflict".into();
-                        job.detail = e.to_string();
-                        continue;
-                    }
-                    Ok(true) => (),
-                }
-                match job.start(&mut self.backend, self.settings, self.notify.clone()) {
-                    Ok(t) => {
-                        job.run = Some(t);
-                        job.status = "Running".into();
-                        active += 1
-                    }
-                    Err(e) => {
-                        job.status = "Failed".into();
-                        job.detail = e.to_string()
-                    }
-                }
-            }
-        }
-        changed
     }
 }

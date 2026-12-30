@@ -337,14 +337,14 @@ fn slow_lookups_have_a_limit_and_release_slots() {
     app.dir = root.path().display().to_string();
     app.temp.clear();
     app.settings.limited = true;
-    for n in 1..=METADATA_SLOTS + 1 {
+    for n in 1..=app.settings.queue.lookups + 1 {
         app.append(&format!(
             "magnet:?xt=urn:btih:{n:040x}&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce"
         ));
     }
     app.add(false).unwrap();
     app.update(Msg::Tick);
-    for _ in 0..=METADATA_SLOTS {
+    for _ in 0..=app.settings.queue.lookups {
         app.update(Msg::Files(
             app.jobs.iter().find_map(Job::picker).unwrap().id,
             picker::Action::All,
@@ -352,7 +352,7 @@ fn slow_lookups_have_a_limit_and_release_slots() {
     }
     assert_eq!(
         app.jobs.iter().filter(|j| j.fetch.is_some()).count(),
-        METADATA_SLOTS
+        app.settings.queue.lookups
     );
     assert_eq!(app.jobs.last().unwrap().status, "Queued");
     app.update(Msg::Stop(0));
@@ -476,4 +476,127 @@ fn direct_download_all_verifies_existing_data_without_a_window() {
     }
     assert_eq!(app.jobs[0].status, "Already downloaded");
     assert_eq!(std::fs::read(root.path().join("sample")).unwrap(), b"abc");
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn queue_limits_preempt_and_resume_seeds_without_changing_manual_pauses() {
+    use settings::Limits;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("queue.json");
+    let mut app = App::new();
+    app.restore(path.clone()).unwrap();
+    app.dir = root.path().to_string_lossy().into_owned();
+    app.temp.clear();
+    app.seed = "Unlimited";
+    for n in 0..5 {
+        let name = format!("item-{n}");
+        let file = root.path().join(format!("{name}.torrent"));
+        let mut torrent=format!("d8:announce26:http://127.0.0.1:1/tracker4:infod6:lengthi3e4:name6:{name}12:piece lengthi16384e6:pieces20:").into_bytes();
+        torrent.extend_from_slice(b"\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9d7:privatei1eee");
+        std::fs::write(&file, torrent).unwrap();
+        if n < 2 {
+            std::fs::write(root.path().join(&name), b"abc").unwrap();
+        }
+        app.append(file.to_str().unwrap());
+    }
+    app.add(false).unwrap();
+    for (i, j) in app.jobs.iter_mut().enumerate() {
+        j.reseed = i < 2;
+        j.status = if i == 4 { "Paused" } else { "Queued" }.into();
+    }
+    let mut settings = Settings {
+        limited: true,
+        queue: Limits {
+            downloads: 1,
+            seeds: 1,
+            total: 2,
+            lookups: 2,
+        },
+        ..Default::default()
+    };
+    let states = |a: &App| a.jobs.iter().map(|j| j.status.clone()).collect::<Vec<_>>();
+    app.update(Msg::Apply(settings));
+    assert_eq!(
+        states(&app),
+        ["Running", "Queued", "Running", "Queued", "Paused"]
+    );
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(40));
+        app.update(Msg::Tick);
+        if app.jobs[0].stats.seed {
+            break;
+        }
+    }
+    assert!(app.jobs[0].stats.seed);
+    let old = app.jobs[0].run.as_ref().unwrap().snapshot.clone();
+    settings.queue.downloads = 2;
+    app.update(Msg::Apply(settings));
+    assert_eq!(
+        states(&app),
+        ["Queued", "Queued", "Running", "Running", "Paused"]
+    );
+    assert!(app.jobs[0].run.as_ref().unwrap().paused);
+    app.update(Msg::Pause(2));
+    assert_eq!(
+        states(&app),
+        ["Running", "Queued", "Paused", "Running", "Paused"]
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &old,
+        &app.jobs[0].run.as_ref().unwrap().snapshot
+    ));
+    settings.queue.total = 0;
+    settings.queue.seeds = 0;
+    app.update(Msg::Apply(settings));
+    assert_eq!(
+        states(&app),
+        ["Running", "Running", "Paused", "Running", "Paused"]
+    );
+    settings.queue.total = 1;
+    app.update(Msg::Apply(settings));
+    assert_eq!(
+        states(&app),
+        ["Queued", "Queued", "Paused", "Running", "Paused"]
+    );
+    app.update(Msg::Pause(3));
+    assert_eq!(
+        states(&app),
+        ["Running", "Queued", "Paused", "Paused", "Paused"]
+    );
+    drop(app);
+    let mut app = App::new();
+    app.restore(path).unwrap();
+    assert_eq!(app.settings, settings);
+    assert_eq!(
+        states(&app),
+        ["Running", "Queued", "Paused", "Paused", "Paused"]
+    );
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn lowering_and_raising_lookup_limit_keeps_the_other_chooser() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.restore(root.path().join("queue.json")).unwrap();
+    app.temp.clear();
+    app.dir = root.path().to_string_lossy().into_owned();
+    app.settings.limited = true;
+    for i in 1..=2 {
+        app.append(&format!(
+            "magnet:?xt=urn:btih:{i:040x}&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce"
+        ));
+        app.update(Msg::Add);
+    }
+    assert!(app.jobs.iter().all(Job::fetching));
+    let mut s = app.settings;
+    s.queue.lookups = 1;
+    app.update(Msg::Apply(s));
+    assert!(app.jobs[0].fetching());
+    assert!(app.jobs[1].picker().unwrap().waiting());
+    s.queue.lookups = 2;
+    app.update(Msg::Apply(s));
+    assert!(app.jobs.iter().all(Job::fetching));
+    assert_eq!(app.jobs.iter().filter_map(Job::picker).count(), 2);
 }

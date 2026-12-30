@@ -113,7 +113,11 @@ impl App {
         let pages = count.div_ceil(PAGE);
         let page = self.list.page.min(pages.saturating_sub(1));
         for (i, j) in matches.into_iter().skip(page * PAGE).take(PAGE) {
-            let status = j.display_status();
+            let status = match j.display_status() {
+                "Queued" if j.all_files && j.plan.is_none() => "Waiting for metadata",
+                "Queued" if j.seed_slot() => "Queued to seed",
+                other => other,
+            };
             let complete = matches!(status, "Done" | "Seeding" | "Already downloaded");
             let failed = j.failed();
             let badge = container(text(status).size(14))
