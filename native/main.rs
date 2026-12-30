@@ -126,6 +126,7 @@ enum Msg {
     Download,
     DownloadAll,
     RetryAll(usize),
+    QueueError(String),
     Tick,
     Pause(usize),
     PauseMatches(bool),
@@ -309,6 +310,10 @@ impl App {
         }
         let mut changed = !matches!(msg, Msg::Tick);
         let result = match msg {
+            Msg::QueueError(error) => {
+                self.error = format!("Queue save failed: {error}");
+                return;
+            }
             Msg::Background => return,
             Msg::Compose(show) => {
                 self.composing = show;

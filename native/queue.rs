@@ -2,16 +2,24 @@ use super::{App, Job, Msg};
 use std::{
     fs::{self, File},
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
 };
 
 pub struct Queue {
     path: PathBuf,
     _lock: File,
     recovered: bool,
+    writer: Option<(mpsc::Sender<Vec<u8>>, thread::JoinHandle<()>)>,
 }
 impl Drop for Queue {
     fn drop(&mut self) {
+        // Flush the last queued snapshot before another instance can take the lock.
+        if let Some((tx, handle)) = self.writer.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
         let _ = self._lock.unlock();
     }
 }
@@ -60,33 +68,62 @@ impl Queue {
                 path,
                 _lock: lock,
                 recovered,
+                writer: None,
             },
             jobs,
         ))
     }
-    fn save(&mut self, jobs: &[Job]) -> io::Result<()> {
-        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
-        {
-            let mut writer = io::BufWriter::new(&mut tmp);
-            serde_json::to_writer(&mut writer, jobs)?;
-            writer.flush()?;
+    fn save(&mut self, jobs: &[Job], notify: Option<crate::Notifier>) -> io::Result<()> {
+        let bytes = serde_json::to_vec(jobs)?;
+        // Recovery must replace the damaged primary before returning to the UI.
+        if self.recovered || notify.is_none() && self.writer.is_none() {
+            return write_snapshot(&self.path, &mut self.recovered, &bytes);
         }
-        tmp.as_file().sync_all()?;
-        let parent = self.path.parent().unwrap();
-        if !self.recovered && self.path.try_exists()? {
-            // Keep the previous inode without serializing the file list twice.
-            let dir = tempfile::tempdir_in(parent)?;
-            let link = dir.path().join("previous");
-            if fs::hard_link(&self.path, &link).is_err() {
-                fs::copy(&self.path, &link)?;
-            }
-            fs::rename(link, self.path.with_extension("previous.json"))?;
+        if self.writer.is_none() {
+            let mut notify = notify.unwrap();
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            let path = self.path.clone();
+            let worker = thread::Builder::new()
+                .name("tide-queue".into())
+                .spawn(move || {
+                    let mut recovered = false;
+                    while let Ok(bytes) = rx.recv() {
+                        // Only the most recent pending snapshot needs a disk flush.
+                        let latest = rx.try_iter().last().unwrap_or(bytes);
+                        if let Err(e) = write_snapshot(&path, &mut recovered, &latest) {
+                            let _ = notify.try_send(Msg::QueueError(e.to_string()));
+                        }
+                    }
+                })?;
+            self.writer = Some((tx, worker));
         }
-        tmp.persist(&self.path)?;
-        self.recovered = false;
-        File::open(parent)?.sync_all()?;
-        Ok(())
+        self.writer
+            .as_ref()
+            .unwrap()
+            .0
+            .send(bytes)
+            .map_err(|_| io::Error::other("Queue writer stopped"))
     }
+}
+
+fn write_snapshot(path: &Path, recovered: &mut bool, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().unwrap();
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    if !*recovered && path.try_exists()? {
+        // Keep the previous inode without serializing the file list twice.
+        let dir = tempfile::tempdir_in(parent)?;
+        let link = dir.path().join("previous");
+        if fs::hard_link(path, &link).is_err() {
+            fs::copy(path, &link)?;
+        }
+        fs::rename(link, path.with_extension("previous.json"))?;
+    }
+    tmp.persist(path)?;
+    *recovered = false;
+    File::open(parent)?.sync_all()?;
+    Ok(())
 }
 impl App {
     pub fn boot(tx: crate::Notifier) -> Self {
@@ -143,7 +180,7 @@ impl App {
     }
     pub fn checkpoint(&mut self) {
         if let Some(q) = &mut self.queue
-            && let Err(e) = q.save(&self.jobs)
+            && let Err(e) = q.save(&self.jobs, self.notify.clone())
         {
             self.error = format!("Queue save failed: {e}");
         }
@@ -238,4 +275,28 @@ fn no_valid_backup_leaves_damaged_queue_alone() {
     fs::write(path.with_extension("previous.json"), "bad").unwrap();
     assert!(App::new().restore(path.clone()).is_err());
     assert_eq!(fs::read(path).unwrap(), b"[");
+}
+
+#[test]
+fn background_writer_flushes_latest_snapshot_before_unlock() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("queue.json");
+    let (tx, mut rx) = iced::futures::channel::mpsc::channel(8);
+    let mut app = App::new();
+    app.notify = Some(tx);
+    app.restore(file.clone()).unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.append("https://example.org/pending.torrent");
+    app.add().unwrap();
+    app.jobs[0].status = "Paused".into();
+    for n in 0..50 {
+        app.jobs[0].detail = format!("State {n}");
+        app.checkpoint();
+    }
+    drop(app);
+    assert!(rx.try_recv().is_err());
+    let (_lock, jobs) = Queue::open(file).unwrap();
+    assert_eq!(jobs[0].status, "Paused");
+    assert_eq!(jobs[0].detail, "State 49");
 }
