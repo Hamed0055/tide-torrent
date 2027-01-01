@@ -43,6 +43,9 @@ impl List {
 
 impl Job {
     pub fn display_status(&self) -> &str {
+        if matches!(self.disk_task, Some(crate::job::DiskTask::Inspect(_))) {
+            return "Checking files";
+        }
         match &self.run {
             Some(t) if t.stopping => "Stopping",
             Some(t) if t.paused => &self.status,
@@ -69,10 +72,14 @@ impl Job {
         matches!(
             self.status.as_str(),
             "Running" | "Queued" | "Fetching metadata"
-        ) && self.run.as_ref().is_none_or(|t| !t.stopping)
+        ) && self.disk_task.is_none()
+            && self.run.as_ref().is_none_or(|t| !t.stopping)
     }
 
     pub fn set_paused(&mut self, pause: bool) -> Result<(), String> {
+        if self.disk_task.is_some() {
+            return Ok(());
+        }
         if pause && self.can_pause() {
             if let Some(t) = &mut self.run
                 && !t.paused

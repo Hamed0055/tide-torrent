@@ -4,8 +4,62 @@ use crate::{
     engine::{Transfer, hash},
     stats, storage, verify,
 };
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, io, path::Path, thread::JoinHandle};
+
+pub(crate) enum DiskTask {
+    Move(JoinHandle<io::Result<u64>>),
+    Check(JoinHandle<io::Result<u64>>),
+    Inspect(JoinHandle<io::Result<verify::Report>>),
+}
+
+impl DiskTask {
+    pub fn is_finished(&self) -> bool {
+        match self {
+            Self::Move(h) | Self::Check(h) => h.is_finished(),
+            Self::Inspect(h) => h.is_finished(),
+        }
+    }
+}
+
 impl Job {
+    pub fn can_recheck(&self) -> bool {
+        self.plan.is_some()
+            && self.disk_task.is_none()
+            && self
+                .run
+                .as_ref()
+                .is_none_or(|t| !t.stopping && (t.paused || !self.stats.checking))
+            && !matches!(
+                self.status.as_str(),
+                "Moving" | "Move failed" | "Move interrupted"
+            )
+    }
+
+    pub fn recheck(&mut self) -> io::Result<()> {
+        if !self.can_recheck() {
+            return Ok(());
+        }
+        if let Some(t) = &self.run
+            && !t.paused
+        {
+            t.recheck()?;
+            self.stats.checking = true;
+            self.stats.verified = 0;
+        } else {
+            // An offline audit must not announce, start a paused torrent,
+            // publish staged files, or change the user's persisted intent.
+            let plan = self.plan.clone().unwrap();
+            let dir = self
+                .stage
+                .clone()
+                .unwrap_or_else(|| self.dir.clone().into());
+            let task = std::thread::Builder::new().spawn(move || verify::inspect(plan, dir))?;
+            self.disk_task = Some(DiskTask::Inspect(task));
+        }
+        self.detail.clear();
+        Ok(())
+    }
+
     pub fn picker(&self) -> Option<&crate::picker::Picker> {
         self.fetch
             .as_ref()
@@ -76,11 +130,35 @@ impl Job {
         percent_encoding::percent_decode_str(label).decode_utf8_lossy()
     }
 
-    pub(crate) fn finish_disk_task(
-        &mut self,
-        handle: std::thread::JoinHandle<std::io::Result<u64>>,
-    ) {
-        if self.status == "Checking files" {
+    pub(crate) fn finish_disk_task(&mut self, task: DiskTask) {
+        if let DiskTask::Inspect(handle) = task {
+            match handle
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("Recheck interrupted")))
+            {
+                Ok(report) => {
+                    self.stats.size = stats::size(report.total);
+                    self.stats.pct = 100. * report.valid as f32 / report.total.max(1) as f32;
+                    self.detail = if report.valid == report.total {
+                        "Recheck finished. All selected files verified.".into()
+                    } else {
+                        self.stats.seed = false;
+                        if matches!(self.status.as_str(), "Done" | "Already downloaded") {
+                            self.status = "File conflict".into();
+                            self.reseed = false;
+                        }
+                        format!(
+                            "Recheck found missing or damaged pieces. {} of {} verified.",
+                            stats::size(report.valid),
+                            stats::size(report.total)
+                        )
+                    };
+                }
+                Err(e) => self.detail = format!("Recheck failed. {e}"),
+            }
+            return;
+        }
+        if let DiskTask::Check(handle) = task {
             match handle
                 .join()
                 .unwrap_or_else(|_| Err(std::io::Error::other("Verification interrupted")))
@@ -105,6 +183,9 @@ impl Job {
             }
             return;
         }
+        let DiskTask::Move(handle) = task else {
+            unreachable!()
+        };
         match handle
             .join()
             .unwrap_or_else(|_| Err(std::io::Error::other("Move worker stopped")))
@@ -131,9 +212,9 @@ impl Job {
         let stage = self.stage.clone().unwrap();
         let dest = self.dir.clone();
         self.status = "Moving".into();
-        self.disk_task = Some(std::thread::spawn(move || {
+        self.disk_task = Some(DiskTask::Move(std::thread::spawn(move || {
             storage::finish(&stage, Path::new(&dest))
-        }));
+        })));
     }
     pub(crate) fn prepare(&mut self) -> std::io::Result<bool> {
         if let Some(stage) = &self.stage {
@@ -157,8 +238,9 @@ impl Job {
         if !plan.files.is_empty() && verify::existing(plan, &dest)? {
             let plan = plan.clone();
             self.status = "Checking files".into();
-            self.disk_task =
-                Some(std::thread::Builder::new().spawn(move || verify::check(plan, dest))?);
+            self.disk_task = Some(DiskTask::Check(
+                std::thread::Builder::new().spawn(move || verify::check(plan, dest))?,
+            ));
             return Ok(false);
         }
         // Use an isolated working directory even on the same disk. Only the

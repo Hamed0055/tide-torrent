@@ -106,7 +106,7 @@ impl App {
             .filter(|(_, j)| self.list.matches(j, &query))
             .inspect(|(_, j)| {
                 can_pause |= j.can_pause();
-                can_resume |= j.status == "Paused";
+                can_resume |= j.status == "Paused" && j.disk_task.is_none();
             })
             .collect();
         let count = matches.len();
@@ -150,7 +150,9 @@ impl App {
             ]
             .spacing(8)
             .align_y(iced::Center);
-            if matches!(j.status.as_str(), "Fetching metadata" | "Queued") {
+            if j.disk_task.is_some() {
+                // Read-only checks keep the original pause/stop state on disk.
+            } else if matches!(j.status.as_str(), "Fetching metadata" | "Queued") {
                 controls = controls
                     .push(button("Pause").style(primary).on_press(Msg::Pause(i)))
                     .push(button("Stop").style(secondary).on_press(Msg::Stop(i)));
@@ -185,7 +187,7 @@ impl App {
                 } else {
                     controls = controls.push(remove());
                 }
-            } else if j.disk_task.is_none() {
+            } else {
                 if j.status == "Metadata failed" && !j.all_files {
                     controls = controls.push(
                         button("Download all")
@@ -210,11 +212,16 @@ impl App {
                 }
                 controls = controls.push(remove());
             }
+            let progress = if status == "Checking files" && j.stats.checking && j.stats.total > 0 {
+                (100. * j.stats.verified as f32 / j.stats.total as f32).min(100.)
+            } else {
+                j.stats.pct
+            };
             let mut card = column![
                 row![heading(j.label(), 16).width(Fill), badge]
                     .spacing(8)
                     .align_y(iced::Center),
-                iced::widget::progress_bar(0.0..=100., j.stats.pct)
+                iced::widget::progress_bar(0.0..=100., progress)
                     .girth(4)
                     .style(if complete {
                         iced::widget::progress_bar::success
@@ -229,7 +236,7 @@ impl App {
                 .size(14),
             ]
             .spacing(8);
-            if !j.detail.is_empty() && !j.detail.starts_with("[#") && status != "Done" {
+            if !j.detail.is_empty() && !j.detail.starts_with("[#") {
                 card = card.push(
                     text(&j.detail)
                         .shaping(text::Shaping::Advanced)
@@ -240,6 +247,13 @@ impl App {
             }
             if j.expanded {
                 card = card.push(details(j));
+                if j.can_recheck() {
+                    controls = controls.push(
+                        button("Force recheck")
+                            .style(secondary)
+                            .on_press(Msg::Recheck(i)),
+                    );
+                }
             }
             list = list.push(
                 container(card.push(controls.wrap()))

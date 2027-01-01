@@ -4,6 +4,7 @@ use iced::{
     Element, Fill,
     widget::{button, checkbox, column, container, row, scrollable, space, text, text_input},
 };
+pub(crate) use loader::list_local;
 use std::{
     io,
     path::PathBuf,

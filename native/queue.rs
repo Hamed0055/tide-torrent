@@ -198,7 +198,7 @@ impl Drop for App {
         self.backend.shutdown();
         let mut moved = false;
         for job in &mut self.jobs {
-            if job.status != "Checking files"
+            if matches!(job.disk_task, Some(crate::job::DiskTask::Move(_)))
                 && let Some(handle) = job.disk_task.take()
             {
                 job.finish_disk_task(handle);

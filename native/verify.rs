@@ -53,7 +53,7 @@ pub fn existing(plan: &Plan, dest: &Path) -> io::Result<bool> {
     }
 }
 
-fn regular(base: &Path, name: &str, size: u64) -> io::Result<fs::File> {
+fn regular(base: &Path, name: &str, size: u64, exact: bool) -> io::Result<fs::File> {
     let mut path = base.to_owned();
     for part in Path::new(name).components() {
         path.push(part);
@@ -62,52 +62,112 @@ fn regular(base: &Path, name: &str, size: u64) -> io::Result<fs::File> {
         }
     }
     let meta = path.metadata()?;
-    if !meta.is_file() || meta.len() != size {
+    if !meta.is_file() || meta.len() > size || (exact && meta.len() != size) {
         return Err(conflict());
     }
     fs::File::open(path)
 }
 
+pub struct Report {
+    pub valid: u64,
+    pub total: u64,
+}
+
+pub fn inspect(mut plan: Plan, base: PathBuf) -> io::Result<Report> {
+    if plan.files.is_empty() {
+        plan.files = crate::picker::list_local(&plan.metadata)?;
+    }
+    scan(plan, base, false)
+}
+
 pub fn check(plan: Plan, base: PathBuf) -> io::Result<u64> {
+    scan(plan, base, true).map(|r| r.total)
+}
+
+// Preflight rejects the first conflict. A manual check counts good pieces
+// across the entire selection, including pieces shared with skipped files.
+fn scan(plan: Plan, base: PathBuf, preflight: bool) -> io::Result<Report> {
     root(&plan)?;
     let torrent: Torrent =
         serde_bencode::from_bytes(&fs::read(&plan.metadata)?).map_err(|_| conflict())?;
     let Info { length, pieces } = torrent.info;
-    if length == 0 {
+    let total = plan
+        .files
+        .iter()
+        .try_fold(0_u64, |acc, (_, size)| acc.checked_add(*size))
+        .ok_or_else(conflict)?;
+    if length == 0
+        || !pieces.len().is_multiple_of(20)
+        || total.div_ceil(length) != (pieces.len() / 20) as u64
+    {
         return Err(conflict());
     }
     let mut hashes = pieces.chunks(20);
     let mut used = 0;
     let mut digest = Sha1::new();
     let mut buffer = [0u8; 65536];
+    let mut report = Report { valid: 0, total: 0 };
     let mut selected = 0;
+    let mut missing = false;
+    let mut remaining = total;
     for (i, (name, len)) in plan.files.iter().enumerate() {
-        let mut file = regular(&base, name, *len).map_err(|_| conflict())?;
+        let wanted = plan.skipped.binary_search(&(i + 1)).is_err();
+        let mapped;
+        let path = if !preflight && !wanted {
+            let key = plan
+                .metadata
+                .file_stem()
+                .and_then(|k| k.to_str())
+                .ok_or_else(conflict)?;
+            mapped = format!(".tide-pieces-{key}/{}", i + 1);
+            &mapped
+        } else {
+            name
+        };
+        let mut file = match regular(&base, path, *len, preflight) {
+            Ok(f) => Some(f),
+            Err(e) if !preflight && e.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(conflict()),
+        };
         let mut left = *len;
-        if plan.skipped.binary_search(&(i + 1)).is_err() {
-            selected += len
+        if wanted {
+            report.total += len;
         }
         while left > 0 {
             let count = left.min(length - used).min(buffer.len() as u64);
-            file.read_exact(&mut buffer[..count as usize])?;
-            digest.update(&buffer[..count as usize]);
+            let chunk = &mut buffer[..count as usize];
+            if let Some(f) = &mut file {
+                match f.read_exact(chunk) {
+                    Ok(()) => digest.update(chunk),
+                    Err(e) if !preflight && e.kind() == io::ErrorKind::UnexpectedEof => {
+                        file = None;
+                        missing = true;
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                missing = true;
+            }
+            if wanted {
+                selected += count;
+            }
+            remaining -= count;
             used += count;
             left -= count;
-            if used == length {
-                if hashes.next() != Some(&digest.finalize_reset()[..]) {
+            if used == length || remaining == 0 {
+                let matches = hashes.next() == Some(&digest.finalize_reset()[..]);
+                if matches && !missing {
+                    report.valid += selected;
+                } else if preflight {
                     return Err(conflict());
                 }
                 used = 0;
+                selected = 0;
+                missing = false;
             }
         }
     }
-    if used != 0 && hashes.next() != Some(&digest.finalize()[..]) {
-        return Err(conflict());
-    }
-    if hashes.next().is_some() {
-        return Err(conflict());
-    }
-    Ok(selected)
+    Ok(report)
 }
 
 #[test]
@@ -136,4 +196,36 @@ fn files_are_checked_across_boundaries_without_writes() {
     assert_eq!(fs::read(&file).unwrap(), b"xyz");
     fs::write(&file, b"c").unwrap();
     assert!(check(plan, base).is_err());
+}
+
+#[test]
+fn inspect_counts_only_verified_selected_bytes_across_partial_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::create_dir(dir.join("bundle")).unwrap();
+    fs::create_dir(dir.join(".tide-pieces-key")).unwrap();
+    let metadata = dir.join("key.torrent");
+    let mut torrent = b"d4:infod12:piece lengthi3e6:pieces60:".to_vec();
+    for piece in [b"abc", b"def", b"ghi"] {
+        torrent.extend(Sha1::digest(piece));
+    }
+    torrent.extend(b"ee");
+    fs::write(&metadata, torrent).unwrap();
+    let plan = Plan {
+        metadata,
+        indices: "2".into(),
+        skipped: vec![1],
+        files: vec![("bundle/one".into(), 2), ("bundle/two".into(), 7)],
+    };
+    fs::write(dir.join("bundle/two"), b"cdef").unwrap();
+    let audit = || inspect(plan.clone(), dir.to_owned()).unwrap();
+    assert_eq!(audit().total, 7);
+    assert_eq!(audit().valid, 3);
+    fs::write(dir.join(".tide-pieces-key/1"), b"ab").unwrap();
+    assert_eq!(audit().valid, 4);
+    fs::write(dir.join("bundle/two"), b"cxyzghi").unwrap();
+    assert_eq!(audit().valid, 4);
+    fs::write(dir.join("bundle/two"), b"cdefghi").unwrap();
+    assert_eq!(audit().valid, 7);
+    assert!(!dir.join("bundle/one").exists());
 }

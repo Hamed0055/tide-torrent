@@ -10,6 +10,8 @@ pub struct Stats {
     #[serde(skip)]
     pub checking: bool,
     #[serde(skip)]
+    pub verified: u64,
+    #[serde(skip)]
     pub uploaded: u64,
     #[serde(skip)]
     pub rates: (u64, u64),
@@ -35,6 +37,7 @@ impl Stats {
         self.pct = source.pct;
         self.seed = source.seed;
         self.checking = source.checking;
+        self.verified = source.verified;
         if !source.size.is_empty() {
             self.size.clone_from(&source.size);
         }
@@ -56,6 +59,7 @@ impl Stats {
         if total > 0 {
             self.total = total;
         }
+        self.verified = number("verifiedLength");
         self.checking = !status["verifiedLength"].is_null()
             || status["verifyIntegrityPending"] == "true"
             || status["verifyIntegrityPending"] == true;
@@ -88,6 +92,13 @@ impl Stats {
             if value.is_empty() { "-" } else { value }
         }
         use std::fmt::Write;
+        if live && self.checking {
+            return format!(
+                "Checked {}   Size {}",
+                size(self.verified),
+                present(&self.size)
+            );
+        }
         let mut label = String::with_capacity(96);
         write!(label, "{:.1}%", self.pct).unwrap();
         if !self.size.is_empty() || live && !self.seed {

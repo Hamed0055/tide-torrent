@@ -72,6 +72,7 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct Snapshot {
     pub resumed: bool,
+    pub rechecked: bool,
     pub stats: Stats,
     pub outcome: Option<Outcome>,
     pub control_error: Option<(bool, String)>,
@@ -100,6 +101,9 @@ impl Transfer {
         self.send(if self.paused { "unpause" } else { "forcePause" })?;
         self.paused = !self.paused;
         Ok(())
+    }
+    pub fn recheck(&self) -> io::Result<()> {
+        self.send("recheck")
     }
     pub fn stop(&mut self) -> io::Result<()> {
         self.send("forceRemove")?;
@@ -261,6 +265,7 @@ struct Item {
     seeding: bool,
     watch: Option<Watch>,
     ready: bool,
+    rechecking: bool,
 }
 fn add(
     d: &Daemon,
@@ -376,6 +381,11 @@ fn poll(
         state.stats.read_rpc(v);
         item.seeding = state.stats.seed;
         item.ready = v["status"] == "active" && !state.stats.checking;
+        if item.rechecking && item.ready {
+            item.rechecking = false;
+            state.rechecked = true;
+            wake(notify);
+        }
         state.outcome = match v["status"].as_str() {
             Some("complete") => Some(Outcome::Complete),
             Some("removed") => Some(Outcome::Stopped),
@@ -493,6 +503,7 @@ fn run(
                                 seeding: false,
                                 watch,
                                 ready: false,
+                                rechecking: false,
                             },
                         );
                     }
@@ -507,17 +518,31 @@ fn run(
                     // The shortcut only applies to this start. A later unpause
                     // may follow arbitrary changes to the files on disk.
                     let control = || {
-                        if method == "unpause" && item.snapshot.lock().unwrap().resumed {
+                        // aria2 restarts only this GID when a reserved option
+                        // changes. Its normal integrity pass rebuilds the map.
+                        if method == "recheck"
+                            || method == "unpause" && item.snapshot.lock().unwrap().resumed
+                        {
                             d.call(
                                 "changeOption",
                                 vec![json!(item.gid), json!({"check-integrity":"true"})],
                             )?;
-                            item.snapshot.lock().unwrap().resumed = false;
+                            let mut state = item.snapshot.lock().unwrap();
+                            state.resumed = false;
+                            if method == "recheck" {
+                                state.stats.checking = true;
+                                state.stats.verified = 0;
+                                state.rechecked = false;
+                                return Ok(Value::Null);
+                            }
                         }
                         d.call(method, vec![json!(item.gid)])
                     };
                     match control() {
-                        Ok(_) => item.paused = method == "forcePause",
+                        Ok(_) => {
+                            item.paused = method == "forcePause";
+                            item.rechecking = method == "recheck";
+                        }
                         Err(e) => {
                             let mut state = item.snapshot.lock().unwrap();
                             state.control_error = Some((item.paused, e.to_string()));
@@ -527,6 +552,9 @@ fn run(
                         }
                     }
                     next = Instant::now();
+                    if item.rechecking {
+                        next += Duration::from_millis(300);
+                    }
                 }
             }
             None => {

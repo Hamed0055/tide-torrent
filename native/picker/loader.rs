@@ -170,3 +170,24 @@ fn load(
     };
     Ok(Loaded { metadata, entries })
 }
+
+// Legacy Download all plans may have bypassed the original listing.
+pub(crate) fn list_local(metadata: &Path) -> io::Result<Vec<(String, u64)>> {
+    if !metadata.is_absolute() || fs::metadata(metadata)?.len() > crate::engine::MAX_METADATA {
+        return Err(io::Error::other("Invalid metadata file"));
+    }
+    let out = aria()
+        .args(["--show-files", "--"])
+        .arg(metadata)
+        .stdout(Stdio::piped())
+        .output()?;
+    if out.status.success()
+        && let Some(entries) = parse(&String::from_utf8_lossy(&out.stdout))
+    {
+        return Ok(entries
+            .into_iter()
+            .map(|entry| (entry.path, entry.bytes))
+            .collect());
+    }
+    Err(io::Error::other("Could not read the torrent file list"))
+}

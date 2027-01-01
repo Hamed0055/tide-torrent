@@ -106,7 +106,7 @@ struct Job {
     run: Option<Transfer>,
     stage: Option<std::path::PathBuf>,
     #[serde(skip)]
-    disk_task: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
+    disk_task: Option<job::DiskTask>,
     stats: stats::Stats,
     reseed: bool,
     status: String,
@@ -139,6 +139,7 @@ enum Msg {
     Filter(&'static str),
     Page(usize),
     Details(usize),
+    Recheck(usize),
     Stop(usize),
     Folder(usize),
     Retry(usize),
@@ -456,6 +457,7 @@ impl App {
                 self.jobs[i].expanded = !self.jobs[i].expanded;
                 return;
             }
+            Msg::Recheck(i) => self.jobs[i].recheck().map_err(|e| e.to_string()),
             Msg::PauseMatches(pause) => self.pause_matches(pause),
             Msg::Pause(i) => {
                 let job = &mut self.jobs[i];
@@ -564,7 +566,13 @@ impl App {
                             job.reseed = true;
                             changed = true;
                         }
-                        job.stats.update_from(&state.stats);
+                        if !t.paused {
+                            job.stats.update_from(&state.stats);
+                        }
+                        if std::mem::take(&mut state.rechecked) {
+                            job.detail =
+                                format!("Recheck finished. {:.1}% complete.", state.stats.pct);
+                        }
                         let Some(outcome) = state.outcome.take() else {
                             continue;
                         };

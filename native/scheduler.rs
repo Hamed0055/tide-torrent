@@ -35,7 +35,12 @@ impl Slots {
 
 impl Job {
     pub fn seed_slot(&self) -> bool {
-        self.stage.is_none() && self.seed != "Off" && (self.reseed || self.stats.seed)
+        // A recheck can turn a seed into a download. Keep using the final
+        // directory for repairs, but account for the actual transfer direction.
+        let incomplete = self.stats.total != 0 && !self.stats.checking && self.stats.pct < 100.;
+        self.stage.is_none()
+            && self.seed != "Off"
+            && (self.stats.seed || self.reseed && !incomplete)
     }
 }
 
@@ -110,7 +115,16 @@ impl App {
         let mut changed = self.schedule_metadata();
         let mut slots = Slots {
             // Never interrupt verification or a move when the limit decreases.
-            downloads: self.jobs.iter().filter(|j| j.disk_task.is_some()).count(),
+            downloads: self
+                .jobs
+                .iter()
+                .filter(|j| {
+                    matches!(
+                        j.disk_task,
+                        Some(crate::job::DiskTask::Check(_) | crate::job::DiskTask::Move(_))
+                    )
+                })
+                .count(),
             seeds: 0,
         };
         let limits = self.settings.queue;
@@ -146,6 +160,7 @@ impl App {
                     break;
                 }
                 if job.status != "Queued"
+                    || job.disk_task.is_some()
                     || job.seed_slot() != seed
                     || (job.all_files && job.plan.is_none())
                 {

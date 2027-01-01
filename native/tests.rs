@@ -692,3 +692,79 @@ fn partial_download_resumes_and_changed_piece_is_rechecked() {
     });
     assert_eq!(fs::read(file).unwrap(), contents);
 }
+
+#[test]
+#[ignore = "requires aria2c"]
+fn recheck_active_paused_and_finished_without_losing_intent() {
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let queue = root.path().join("queue.json");
+    let file = root.path().join("sample");
+    let meta = root.path().join("sample.torrent");
+    fs::write(&meta,b"d8:announce26:http://127.0.0.1:1/tracker4:infod6:lengthi3e4:name6:sample12:piece lengthi16384e6:pieces20:\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9d7:privatei1eee").unwrap();
+    fs::write(&file, b"abc").unwrap();
+    let mut app = App::new();
+    app.restore(queue.clone()).unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.seed = "Unlimited";
+    app.append(meta.to_str().unwrap());
+    app.add(true).unwrap();
+    let job = &mut app.jobs[0];
+    job.reseed = true;
+    job.plan = Some(picker::Plan {
+        metadata: meta,
+        files: vec![],
+        indices: String::new(),
+        skipped: vec![],
+    });
+    app.update(Msg::Apply(Settings {
+        limited: true,
+        ..Settings::default()
+    }));
+    wait_for_rpc(&mut app, |s| s.stats.seed);
+    drop(app);
+
+    let mut app = App::new();
+    app.restore(queue.clone()).unwrap();
+    wait_for_rpc(&mut app, |s| s.stats.seed && s.resumed);
+    fs::write(&file, b"xyz").unwrap();
+    app.update(Msg::Recheck(0));
+    assert_eq!(app.jobs[0].display_status(), "Checking files");
+    wait_for_rpc(&mut app, |s| {
+        !s.resumed && !s.stats.checking && s.stats.total == 3 && s.stats.pct == 0.
+    });
+    assert!(
+        app.jobs[0].detail.contains("0.0% complete"),
+        "{}",
+        app.jobs[0].detail
+    );
+    assert!(!app.jobs[0].stats.seed);
+    assert!(!app.jobs[0].seed_slot());
+    app.update(Msg::Pause(0));
+    drop(app);
+    let mut app = App::new();
+    app.restore(queue.clone()).unwrap();
+    for (status, bytes, expected) in [
+        ("Paused", "xyz", 0.),
+        ("Stopped", "abc", 100.),
+        ("Done", "abc", 100.),
+    ] {
+        fs::write(&file, bytes).unwrap();
+        app.jobs[0].status = status.into();
+        app.update(Msg::Recheck(0));
+        assert_eq!(app.jobs[0].display_status(), "Checking files");
+        for _ in 0..100 {
+            app.update(Msg::Tick);
+            if app.jobs[0].disk_task.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let job = &app.jobs[0];
+        assert_eq!(job.status, status);
+        assert!(job.run.is_none() && job.disk_task.is_none());
+        assert_eq!(job.stats.pct, expected, "{}", job.detail);
+        assert_eq!(fs::read(&file).unwrap(), bytes.as_bytes());
+    }
+}
