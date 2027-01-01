@@ -8,6 +8,8 @@ pub struct Stats {
     eta: String,
     pub seed: bool,
     #[serde(skip)]
+    pub checking: bool,
+    #[serde(skip)]
     pub uploaded: u64,
     #[serde(skip)]
     pub rates: (u64, u64),
@@ -32,6 +34,7 @@ impl Stats {
         self.total = source.total;
         self.pct = source.pct;
         self.seed = source.seed;
+        self.checking = source.checking;
         if !source.size.is_empty() {
             self.size.clone_from(&source.size);
         }
@@ -53,7 +56,10 @@ impl Stats {
         if total > 0 {
             self.total = total;
         }
-        self.seed = status["seeder"] == "true" || status["seeder"] == true;
+        self.checking = !status["verifiedLength"].is_null()
+            || status["verifyIntegrityPending"] == "true"
+            || status["verifyIntegrityPending"] == true;
+        self.seed = !self.checking && (status["seeder"] == "true" || status["seeder"] == true);
         if total > 0 {
             self.size = size(total);
             self.pct = (100. * done as f64 / total as f64).min(100.) as f32;
@@ -125,4 +131,18 @@ fn rpc_progress_and_reconnect() {
     assert!(!shown.label(false).contains("KiB/s"));
     assert!(shown.eta.is_empty());
     assert_eq!(shown.rates, (0, 8192));
+}
+
+#[test]
+fn preexisting_seed_flag_does_not_hide_pending_verification() {
+    let mut s = Stats::default();
+    for v in [
+        serde_json::json!({"seeder":"true","verifyIntegrityPending":"true"}),
+        serde_json::json!({"seeder":"true","verifiedLength":"1024"}),
+    ] {
+        s.read_rpc(&v);
+        assert!(s.checking && !s.seed);
+    }
+    s.read_rpc(&serde_json::json!({"seeder":"true"}));
+    assert!(s.seed && !s.checking);
 }

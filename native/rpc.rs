@@ -112,9 +112,7 @@ impl Daemon {
         }
         Ok(response["result"].take())
     }
-}
-impl Drop for Daemon {
-    fn drop(&mut self) {
+    pub fn shutdown(&mut self) -> bool {
         if matches!(self.child.try_wait(), Ok(None)) {
             // Signal only our child, even when RPC has stopped responding.
             unsafe {
@@ -122,13 +120,20 @@ impl Drop for Daemon {
             }
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if matches!(self.child.try_wait(), Ok(Some(_))) {
-                    return;
+                if let Ok(Some(status)) = self.child.try_wait() {
+                    // aria2 exits with IN_PROGRESS (7) after flushing unfinished jobs.
+                    return matches!(status.code(), Some(0 | 7));
                 }
                 thread::sleep(Duration::from_millis(25));
             }
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+        false
+    }
+}
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }

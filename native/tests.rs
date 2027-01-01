@@ -133,16 +133,12 @@ fn staged_torrent_moves_before_seeding() {
     assert!(!stage.exists());
     assert_eq!(std::fs::read(dest.join("sample")).unwrap(), b"abc");
     drop(app);
+    assert!(dest.join("sample.aria2").exists());
+    assert!(root.path().join("resume.json").exists());
     let mut app = App::new();
     app.restore(queue).unwrap();
-    for _ in 0..100 {
-        app.update(Msg::Tick);
-        if app.jobs[0].stats.seed {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(app.jobs[0].stats.seed);
+    assert!(!root.path().join("resume.json").exists());
+    wait_for_rpc(&mut app, |s| s.stats.seed && s.resumed);
     assert_eq!(app.jobs[0].seed, "Unlimited");
     assert_eq!(app.refresh_interval(false, true), None);
     assert!(app.refresh_interval(false, false) > app.refresh_interval(true, false));
@@ -625,4 +621,74 @@ fn magnet_fallback_does_not_reuse_download_all_or_take_over_another_picker() {
     assert_ne!(app.jobs[0].batch, app.jobs[1].batch);
     assert_eq!(app.jobs[1].picker().unwrap().id, id);
     assert!(!app.jobs[0].all_files && app.jobs[0].picker().is_some());
+}
+
+fn wait_for_rpc(app: &mut App, ready: impl Fn(&engine::Snapshot) -> bool) {
+    for _ in 0..200 {
+        app.update(Msg::Tick);
+        let job = &app.jobs[0];
+        if let Some(run) = &job.run
+            && ready(&run.snapshot.lock().unwrap())
+        {
+            return;
+        }
+        assert!(!job.failed(), "{} {}", job.status, job.detail);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    panic!(
+        "RPC timed out: {} {}",
+        app.jobs[0].status, app.jobs[0].detail
+    );
+}
+
+#[test]
+#[ignore = "requires aria2c"]
+fn partial_download_resumes_and_changed_piece_is_rechecked() {
+    use sha1::{Digest, Sha1};
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let queue = root.path().join("queue.json");
+    let stage = root.path().join("stage");
+    fs::create_dir(&stage).unwrap();
+    let data = vec![7; 16384];
+    let file = stage.join("sample");
+    fs::write(&file, &data).unwrap();
+    let meta = root.path().join("sample.torrent");
+    let mut torrent = b"d8:announce26:http://127.0.0.1:1/tracker4:infod6:lengthi32768e4:name6:sample12:piece lengthi16384e6:pieces40:".to_vec();
+    torrent.extend(Sha1::digest(&data));
+    torrent.extend(Sha1::digest(&data));
+    torrent.extend_from_slice(b"7:privatei1eee");
+    fs::write(&meta, torrent).unwrap();
+    let mut app = App::new();
+    app.restore(queue.clone()).unwrap();
+    app.dir = root.path().display().to_string();
+    app.temp.clear();
+    app.settings.limited = true;
+    app.append(meta.to_str().unwrap());
+    app.add(true).unwrap();
+    app.jobs[0].stage = Some(stage.clone());
+    app.jobs[0].plan = Some(picker::Plan {
+        metadata: meta,
+        files: vec![],
+        indices: String::new(),
+        skipped: vec![],
+    });
+    wait_for_rpc(&mut app, |s| s.stats.pct == 50. && !s.stats.checking);
+    drop(app);
+    assert!(stage.join("sample.aria2").is_file());
+    assert!(root.path().join("resume.json").is_file());
+    let mut app = App::new();
+    app.restore(queue.clone()).unwrap();
+    wait_for_rpc(&mut app, |s| s.resumed && s.stats.pct == 50.);
+    drop(app);
+
+    let mut contents = fs::read(&file).unwrap();
+    contents[0] ^= 1;
+    fs::write(&file, &contents).unwrap();
+    let mut app = App::new();
+    app.restore(queue).unwrap();
+    wait_for_rpc(&mut app, |s| {
+        !s.resumed && s.stats.total == 32768 && s.stats.pct == 0. && !s.stats.checking
+    });
+    assert_eq!(fs::read(file).unwrap(), contents);
 }

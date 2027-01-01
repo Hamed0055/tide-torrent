@@ -144,6 +144,8 @@ impl App {
         let (store, jobs) = Queue::open(path)?;
         self.settings = crate::Settings::read(&store.settings_path())?;
         let recovered = store.recovered;
+        self.backend.cache =
+            crate::resume::Cache::open(store.path.with_file_name("resume.json"), recovered);
         self.queue = Some(store);
         self.jobs = jobs;
         self.composing = self.jobs.is_empty() || !self.input.text().trim().is_empty();

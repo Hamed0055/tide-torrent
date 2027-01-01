@@ -5,6 +5,7 @@ mod list;
 mod open;
 mod picker;
 mod queue;
+mod resume;
 mod rpc;
 mod scheduler;
 mod settings;

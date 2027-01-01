@@ -47,7 +47,13 @@ pub fn magnet_for(link: &str) -> Option<String> {
     .then(|| format!("magnet:?xt=urn:btih:{hash}"))
 }
 
-use crate::{Msg, Notifier, Settings, picker::Plan, rpc::Daemon, stats::Stats};
+use crate::{
+    Msg, Notifier, Settings,
+    picker::Plan,
+    resume::{Cache, Watch},
+    rpc::Daemon,
+    stats::Stats,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
@@ -65,6 +71,7 @@ pub enum Outcome {
 }
 #[derive(Default)]
 pub struct Snapshot {
+    pub resumed: bool,
     pub stats: Stats,
     pub outcome: Option<Outcome>,
     pub control_error: Option<(bool, String)>,
@@ -134,6 +141,7 @@ enum Request {
 }
 #[derive(Default)]
 pub struct Backend {
+    pub cache: Cache,
     worker: Option<(mpsc::Sender<Request>, thread::JoinHandle<()>)>,
     visibility: Visibility,
     next: u64,
@@ -213,9 +221,10 @@ impl Backend {
         if self.worker.is_none() {
             let (tx, rx) = mpsc::channel();
             let visibility = self.visibility;
+            let cache = std::mem::take(&mut self.cache);
             let handle = thread::Builder::new()
                 .name("tide-rpc".into())
-                .spawn(move || run(rx, notify, visibility))?;
+                .spawn(move || run(rx, notify, visibility, cache))?;
             self.worker = Some((tx, handle));
         }
         let tx = self.worker.as_ref().unwrap().0.clone();
@@ -250,27 +259,58 @@ struct Item {
     snapshot: Shared,
     paused: bool,
     seeding: bool,
+    watch: Option<Watch>,
+    ready: bool,
 }
-fn add(d: &Daemon, link: &str, opts: Value) -> io::Result<String> {
-    let result = if Path::new(link).is_absolute() {
-        // Base64 plus JSON must fit the private daemon's 64 MiB request limit.
-        if fs::metadata(link)?.len() > MAX_METADATA {
-            return Err(io::Error::other(
-                "Torrent metadata exceeds the 46 MiB RPC limit",
-            ));
-        }
-        let data = fs::read(link)?;
-        d.call(
-            "addTorrent",
-            vec![json!(STANDARD.encode(data)), json!([]), opts],
-        )?
-    } else {
-        d.call("addUri", vec![json!([link]), opts])?
+fn add(
+    d: &Daemon,
+    link: &str,
+    mut opts: Value,
+    cache: &mut Cache,
+) -> io::Result<(String, Option<Watch>, bool)> {
+    let id = |value: Value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other("Missing aria2 transfer ID"))
     };
-    result
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("Missing aria2 transfer ID"))
+    if !Path::new(link).is_absolute() {
+        return Ok((
+            id(d.call("addUri", vec![json!([link]), opts])?)?,
+            None,
+            false,
+        ));
+    }
+    // Base64 plus JSON must fit the private daemon's 64 MiB request limit.
+    if fs::metadata(link)?.len() > MAX_METADATA {
+        return Err(io::Error::other(
+            "Torrent metadata exceeds the 46 MiB RPC limit",
+        ));
+    }
+    let data = fs::read(link)?;
+    let dir = std::path::PathBuf::from(opts["dir"].as_str().unwrap_or_default());
+    let staged = opts["seed-time"] == "0";
+    // Inspect the actual file mapping before letting aria2 open any payload.
+    opts["pause"] = json!("true");
+    if !staged {
+        opts["force-save"] = json!("true");
+    }
+    let gid = id(d.call(
+        "addTorrent",
+        vec![json!(STANDARD.encode(&data)), json!([]), opts],
+    )?)?;
+    let watch = Watch::new(d, &gid, &dir, &data, staged);
+    let resumed = watch.as_ref().is_some_and(|w| w.consume(cache))
+        && d.call(
+            "changeOption",
+            vec![json!(gid), json!({"check-integrity":"false"})],
+        )
+        .is_ok();
+    if let Err(e) = d.call("unpause", vec![json!(gid)]) {
+        let _ = d.call("forceRemove", vec![json!(gid)]);
+        return Err(e);
+    }
+    Ok((gid, watch, resumed))
 }
 fn wake(notify: &mut Option<Notifier>) {
     if let Some(tx) = notify {
@@ -289,6 +329,8 @@ fn poll(
         "errorCode",
         "followedBy",
         "seeder",
+        "verifiedLength",
+        "verifyIntegrityPending",
         "completedLength",
         "totalLength",
         "downloadSpeed",
@@ -333,6 +375,7 @@ fn poll(
         let was_seed = state.stats.seed;
         state.stats.read_rpc(v);
         item.seeding = state.stats.seed;
+        item.ready = v["status"] == "active" && !state.stats.checking;
         state.outcome = match v["status"].as_str() {
             Some("complete") => Some(Outcome::Complete),
             Some("removed") => Some(Outcome::Stopped),
@@ -358,7 +401,12 @@ fn poll(
     }
     Ok(())
 }
-fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility: Visibility) {
+fn run(
+    rx: mpsc::Receiver<Request>,
+    mut notify: Option<Notifier>,
+    mut visibility: Visibility,
+    mut cache: Cache,
+) {
     let mut daemon: Option<Daemon> = None;
     let mut jobs = HashMap::<u64, Item>::new();
     let mut next = Instant::now();
@@ -376,7 +424,20 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility
             }
         };
         match request {
-            Some(Request::Quit) => break,
+            Some(Request::Quit) => {
+                if let Some(mut d) = daemon.take()
+                    && poll(&d, &mut jobs, &mut None).is_ok()
+                    && d.shutdown()
+                {
+                    let keys = jobs
+                        .values()
+                        .filter(|j| j.ready && !j.paused)
+                        .filter_map(|j| j.watch.as_ref()?.checkpoint(j.seeding))
+                        .collect();
+                    let _ = cache.save(keys);
+                }
+                break;
+            }
             Some(Request::Visibility(mode)) => {
                 visibility = mode;
                 // A restored window must not wait for a long tray interval.
@@ -416,10 +477,11 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility
                     if daemon.is_none() {
                         daemon = Some(Daemon::launch(settings)?)
                     }
-                    add(daemon.as_ref().unwrap(), &link, options)
+                    add(daemon.as_ref().unwrap(), &link, options, &mut cache)
                 })();
                 match result {
-                    Ok(gid) => {
+                    Ok((gid, watch, resumed)) => {
+                        snapshot.lock().unwrap().resumed = resumed;
                         // Discover newly resumed seeds promptly so they release download slots.
                         next = next.min(Instant::now() + Duration::from_millis(600));
                         jobs.insert(
@@ -429,6 +491,8 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility
                                 snapshot,
                                 paused: false,
                                 seeding: false,
+                                watch,
+                                ready: false,
                             },
                         );
                     }
@@ -440,7 +504,19 @@ fn run(rx: mpsc::Receiver<Request>, mut notify: Option<Notifier>, mut visibility
             }
             Some(Request::Control(id, method)) => {
                 if let (Some(item), Some(d)) = (jobs.get_mut(&id), daemon.as_ref()) {
-                    match d.call(method, vec![json!(item.gid)]) {
+                    // The shortcut only applies to this start. A later unpause
+                    // may follow arbitrary changes to the files on disk.
+                    let control = || {
+                        if method == "unpause" && item.snapshot.lock().unwrap().resumed {
+                            d.call(
+                                "changeOption",
+                                vec![json!(item.gid), json!({"check-integrity":"true"})],
+                            )?;
+                            item.snapshot.lock().unwrap().resumed = false;
+                        }
+                        d.call(method, vec![json!(item.gid)])
+                    };
+                    match control() {
                         Ok(_) => item.paused = method == "forcePause",
                         Err(e) => {
                             let mut state = item.snapshot.lock().unwrap();
@@ -485,10 +561,11 @@ fn rpc_respects_selected_files_and_pause() {
         ..Default::default()
     })
     .unwrap();
-    let gid = add(
+    let (gid, _, _) = add(
         &d,
         meta.to_str().unwrap(),
         json!({"dir":dir,"select-file":"2","index-out":["1=.cache/1","3=.cache/3"]}),
+        &mut Cache::default(),
     )
     .unwrap();
     thread::sleep(Duration::from_millis(300));

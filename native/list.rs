@@ -46,6 +46,7 @@ impl Job {
         match &self.run {
             Some(t) if t.stopping => "Stopping",
             Some(t) if t.paused => &self.status,
+            Some(_) if self.stats.checking => "Checking files",
             Some(_) if self.stats.seed => "Seeding",
             Some(_) => "Downloading",
             _ => &self.status,

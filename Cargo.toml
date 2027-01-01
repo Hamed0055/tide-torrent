@@ -1,6 +1,6 @@
 [package]
 name = "tide-torrent"
-version = "0.4.1"
+version = "0.4.2"
 description = "Lightweight Wayland BitTorrent client powered by aria2c"
 license = "MIT"
 repository = "https://github.com/Hamed0055/tide-torrent"
