@@ -1,4 +1,4 @@
-# Tide 0.4.1
+# Tide 0.4.2
 
 Tide is a lightweight Wayland client for downloading and seeding torrents in the background.
 Written in Rust, it shares one aria2c process across active transfers.
@@ -11,6 +11,7 @@ Written in Rust, it shares one aria2c process across active transfers.
 - Set separate limits for downloads, seeds, total active transfers and metadata lookups.
 - Filter transfers by name and status. Pause and resume the whole queue or just the matches.
 - Pause, resume and retry transfers. Keep the queue and settings across restarts.
+- Resume unchanged torrents quickly after a clean exit. Force a recheck from **Details**.
 - Track aggregate speeds, peers, size, progress, ETA and session upload ratio.
 - Seed to a target ratio, seed indefinitely or disable seeding.
 - Use separate temporary and destination folders. Check existing files and prevent overwrites.
@@ -34,7 +35,7 @@ Use this native package on Arch and its rolling derivatives. Pacman manages
 aria2 and the desktop libraries. The portable runtime is excluded.
 
 ```sh
-sudo pacman -U ./tide-torrent-0.4.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./tide-torrent-0.4.2-1-x86_64.pkg.tar.zst
 ```
 
 ### Portable Linux with Bash (x86_64, glibc 2.36 or newer)
@@ -46,14 +47,14 @@ libgcc, trusted CA certificates and system fonts. Install xdg-utils for
 **Open folder**. The included libraries update with the portable package.
 
 ```sh
-tar -xzf tide-torrent-0.4.1-linux-x86_64.tar.gz
-cd tide-torrent-0.4.1
+tar -xzf tide-torrent-0.4.2-linux-x86_64.tar.gz
+cd tide-torrent-0.4.2
 bash install.sh
 ```
 
 The installer adds a menu entry and `~/.local/bin/tide-torrent` for your user.
 To run without installing, use `./run.sh` in the extracted folder.
-The smaller `tide-torrent-0.4.1.tar.gz` uses the same commands with its
+The smaller `tide-torrent-0.4.2.tar.gz` uses the same commands with its
 own filename. It targets glibc 2.43 or newer and uses system dependencies.
 Extract each archive in a separate directory.
 
@@ -61,7 +62,7 @@ Extract each archive in a separate directory.
 
 Install aria2, Wayland, libxkbcommon, fontconfig, xdg-utils, GNU coreutils,
 a C toolchain and current stable Rust.
-From the 0.4.1 source checkout, run the following command.
+From the 0.4.2 source checkout, run the following command.
 
 ```sh
 cargo install --locked --path .
@@ -70,8 +71,8 @@ cargo install --locked --path .
 Alternatively, extract the release's Cargo source package in a clean directory.
 
 ```sh
-tar -xzf tide-torrent-0.4.1.crate
-cargo install --locked --path ./tide-torrent-0.4.1
+tar -xzf tide-torrent-0.4.2.crate
+cargo install --locked --path ./tide-torrent-0.4.2
 ```
 
 Cargo installs the command only. Run `tide-torrent --version` to check the
@@ -87,7 +88,7 @@ Tide does not provide or endorse pirated content. Peers can see your IP address.
 
 ## License
 
-Tide 0.4.1 is distributed under the [MIT License](LICENSE).
+Tide 0.4.2 is distributed under the [MIT License](LICENSE).
 Third-party components retain their own licenses. The binary packages include
 third-party notices. The portable archive includes the separate GPL-licensed
 aria2c executable, its source, build script and license under `runtime/`.
@@ -95,11 +96,12 @@ aria2c executable, its source, build script and license under `runtime/`.
 ## Upgrading
 
 Quit any running Tide instance, including its tray icon, before launching
-0.4.1. The existing queue, settings, cached metadata, partial files and
-paused states use the same locations as 0.2.0 through 0.4.0. No import is required.
+0.4.2. The existing queue, settings, cached metadata, partial files and
+paused states use the same locations as 0.2.0 through 0.4.1. No import is required.
 Back up the private configuration directory before testing on real data.
-Do not run two versions on the same downloads. To roll back, quit 0.4.1
-and launch [0.4.0](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.4.0).
+Do not run two versions on the same downloads. To roll back, quit 0.4.2
+and launch [0.4.1](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.4.1).
+You can also use [0.4.0](https://github.com/Hamed0055/tide-torrent/releases/tag/v0.4.0).
 Older versions ignore the new queue limits. Keep a backup of settings.json
 if you plan to edit settings in an older version.
 
@@ -206,9 +208,26 @@ The default seed target is 1:1. Unlimited keeps seeding until stopped.
 Peers can see your IP address. A magnet recovered from a damaged torrent
 uses the hash in the filename. Only use it if you trust the filename.
 
-The queue resumes at startup. Paused, stopped
-and failed jobs wait for your action. aria2 may recheck data and reset its
-session ratio after a restart. Remove only clears the queue entry.
+### Fast resume and verification
+
+The first launch after upgrading performs a normal integrity check. Quit
+Tide normally to save progress for the next launch. Tide keeps the queue
+and settings in JSON. A disposable `resume.json` beside the queue records
+fingerprints for eligible transfers. Keep the matching `.aria2` files beside
+your downloads, including completed seeds.
+
+On restart Tide compares torrent metadata, selections, paths and file
+attributes with the saved fingerprints. Unchanged transfers can reuse
+aria2's piece maps. A changed or missing file, an interrupted check or an
+unclean exit falls back to normal verification. This shortcut assumes
+Tide has exclusive use of its working files. It cannot detect silent disk
+corruption that leaves file attributes unchanged.
+
+Open **Details** and choose **Force recheck** to verify a torrent from disk.
+Active transfers continue after checking and can download missing pieces.
+Paused, stopped and finished transfers get a read-only check and stay
+inactive. Failed jobs wait for your action. aria2 may reset its session
+ratio after a restart. **Remove** only clears the queue entry.
 
 New downloads use a private working folder under the temporary path
 or, by default, under the destination. **Open folder** shows the current

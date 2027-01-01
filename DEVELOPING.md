@@ -30,6 +30,7 @@ XDG_RUNTIME_DIR="$sandbox" XDG_CONFIG_HOME="$sandbox/config" \
 | Selection and file indices | picker.rs |
 | Individual job preparation, verification and moves | job.rs, verify.rs, storage.rs |
 | Shared session, authenticated RPC and progress | engine.rs, rpc.rs, stats.rs |
+| One-use fast resume fingerprints and piece maps | resume.rs, engine.rs |
 | Queue locking, restore, checkpoints and shutdown | queue.rs |
 | Multi-module tests | tests.rs |
 
@@ -73,6 +74,27 @@ divide the change in total user and system CPU seconds by elapsed time
 to measure utilization of one logical core. Match peer throughput and
 record whether the tray host is present. Reversing build order helps
 identify warm-cache effects.
+
+### Background startup on a rotating disk
+
+With Python 3, a Wayland session, a working tray and `busctl`, run the
+following from a source tree with a release binary. Supply a writable
+scratch directory and two Tide launchers. The script creates two private
+profiles with identical generated payloads and a loopback-only tracker.
+It never drops the system page cache. The defaults use 768 MiB of scratch
+space. Use `--count`, `--mib` and `--runs` to change the workload.
+
+```sh
+python3 bench/startup.py /mnt/HDD/Projects /usr/bin/tide-torrent ./run.sh
+```
+
+The socket column measures time to the single-instance listener. The seed
+column measures time until the tracker receives a zero-bytes-left announce
+from every torrent. Read and write counters come from Linux `/proc/PID/io`
+for Tide and its aria2c child, sampled 400 ms after the last announce and
+before shutdown. Only fixture payloads are evicted from the page cache
+before each run. The first candidate run creates the resume records and
+the final run changes one payload timestamp. Both are outside the medians.
 
 ## Optional Linux bundle
 
