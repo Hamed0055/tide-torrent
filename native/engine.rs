@@ -417,6 +417,7 @@ fn run(
     mut visibility: Visibility,
     mut cache: Cache,
 ) {
+    cache.load();
     let mut daemon: Option<Daemon> = None;
     let mut jobs = HashMap::<u64, Item>::new();
     let mut next = Instant::now();

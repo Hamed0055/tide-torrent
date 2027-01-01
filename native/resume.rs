@@ -14,25 +14,31 @@ use std::{
 pub struct Cache {
     path: Option<PathBuf>,
     keys: HashSet<String>,
+    pending: Option<File>,
 }
 
 impl Cache {
     // Called under the queue lock. Consume the file before starting any transfer,
     // so a crash or a forced kill cannot leave a trusted session behind.
     pub fn open(path: PathBuf, recovered: bool) -> Self {
-        let mut keys = HashSet::new();
-        if let Ok(file) = File::open(&path)
-            && fs::remove_file(&path).is_ok()
-            && File::open(path.parent().unwrap())
-                .and_then(|f| f.sync_all())
-                .is_ok()
-            && !recovered
-        {
-            keys = serde_json::from_reader(io::BufReader::new(file)).unwrap_or_default();
-        }
+        let pending = File::open(&path)
+            .ok()
+            .filter(|_| fs::remove_file(&path).is_ok() && !recovered);
         Self {
             path: Some(path),
-            keys,
+            pending,
+            keys: HashSet::new(),
+        }
+    }
+
+    // Flush the unlink before trusting any keys. Keep this sync and the
+    // JSON read off the UI thread, especially on rotating drives.
+    pub fn load(&mut self) {
+        if let Some(file) = self.pending.take()
+            && let Some(parent) = self.path.as_deref().and_then(Path::parent)
+            && File::open(parent).and_then(|f| f.sync_all()).is_ok()
+        {
+            self.keys = serde_json::from_reader(io::BufReader::new(file)).unwrap_or_default();
         }
     }
 
@@ -174,16 +180,24 @@ mod tests {
         let cache = Cache::open(path.clone(), false);
         cache.save(vec![key.clone()]).unwrap();
         let mut loaded = Cache::open(path.clone(), false);
+        loaded.load();
         assert!(!path.exists());
         assert!(watch().consume(&mut loaded));
         assert!(!watch().consume(&mut loaded));
-        assert!(!watch().consume(&mut Cache::open(path.clone(), false)));
+        let mut invalid = Cache::open(path.clone(), false);
+        invalid.load();
+        assert!(!watch().consume(&mut invalid));
         cache.save(vec![key.clone()]).unwrap();
-        assert!(!watch().consume(&mut Cache::open(path.clone(), true)));
+        let mut recovered = Cache::open(path.clone(), true);
+        recovered.load();
+        assert!(!watch().consume(&mut recovered));
         fs::write(&path, "[").unwrap();
-        assert!(!watch().consume(&mut Cache::open(path.clone(), false)));
+        let mut invalid = Cache::open(path.clone(), false);
+        invalid.load();
+        assert!(!watch().consume(&mut invalid));
 
         let mut loaded = Cache {
+            pending: None,
             path: None,
             keys: HashSet::from([key]),
         };
@@ -197,6 +211,7 @@ mod tests {
         assert!(!watch().consume(&mut loaded));
         let baseline = watch();
         let mut loaded = Cache {
+            pending: None,
             path: None,
             keys: HashSet::from([baseline.checkpoint(true).unwrap()]),
         };
